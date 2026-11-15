@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-05
+
+### Fixed
+- **REST API returned 500 on every request on fresh installs.** FastAPI's built-in telemetry calls `opentelemetry-api` in a way that version 1.46.0 rejects (`TypeError: get_logger() takes 1 positional argument`), so a new `pip install "splicetrail[api]"` gave a server that failed even `/health/live`. The `api` and `full` extras now require `opentelemetry-api<1.46`.
+
+### Changed
+- The PyPI publish workflow authenticates with the `PYPI_API_TOKEN` secret of the `pypi` environment, falling back to trusted publishing when it is absent.
+
 ## [0.3.1] - 2026-11-15
 
 ### Added
