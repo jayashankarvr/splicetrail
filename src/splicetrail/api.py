@@ -103,7 +103,8 @@ class MatchResponse(BaseModel):
     coherent_regions: List[CoherentRegionInfo] = []
     stats: Dict[str, Any]
     heatmap_base64: Optional[str] = None
-    # Targets searched that can't match because their image file is gone.
+    # Targets searched that couldn't be checked: image file gone, changed since
+    # indexing, or unreadable. stats["skipped_targets"] gives each one's reason.
     unavailable_targets: List[str] = []
 
 
@@ -888,7 +889,13 @@ def create_app(
                 coherent_regions=regions_info,
                 stats=result.stats,
                 heatmap_base64=heatmap_b64,
-                unavailable_targets=unavailable,
+                # The engine also finds files that changed or won't decode.
+                unavailable_targets=list(
+                    dict.fromkeys(
+                        unavailable
+                        + [s["image_id"] for s in result.stats["skipped_targets"]]
+                    )
+                ),
             )
 
         except ImageError as e:

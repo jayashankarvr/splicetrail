@@ -750,6 +750,7 @@ class ForensicsEngine:
         stats = self._stats(results[0].stats["source_patches"], len(matches), regions)
         # The union of the searches' hypotheses (each region NFA carries the factor).
         stats["n_tests"] = sum(r.stats.get("n_tests", 0.0) for r in results)
+        stats["skipped_targets"] = _merge_skipped(r.stats for r in results)
         stats["searches"] = ["translation", "rotation"]
         return MatchResult(
             matches=matches,
@@ -824,18 +825,35 @@ class ForensicsEngine:
         source_shape = (int(source_image.shape[0]), int(source_image.shape[1]))
         src_patches, src_coords, descriptors = self._extract(source_image)
 
+        # Targets that can't be checked, with why: a missing file is known up
+        # front; a changed or unreadable one only once its pixels are needed.
+        wanted = None if target_ids is None else set(target_ids)
+        skipped: Dict[str, str] = {
+            t: "file_missing"
+            for t in self._targets
+            if (wanted is None or t in wanted) and not self.target_image_available(t)
+        }
         if len(src_patches) == 0 or self.index.size == 0:
             return MatchResult(
                 MatchList.empty(self.config.patch_size),
                 None,
                 None,
                 [],
-                self._stats(len(src_patches), 0, []),
+                {
+                    **self._stats(len(src_patches), 0, []),
+                    "skipped_targets": _skipped_list(skipped),
+                },
                 localization=localize_region([], source_shape),
             )
 
         candidates, verified_per_target = self._verified_candidates(
-            src_patches, src_coords, descriptors, target_ids, jpeg_sigma, mirror_width
+            src_patches,
+            src_coords,
+            descriptors,
+            target_ids,
+            jpeg_sigma,
+            mirror_width,
+            skipped=skipped,
         )
         matches = candidates.matches
 
@@ -877,6 +895,7 @@ class ForensicsEngine:
             stats={
                 **self._stats(len(src_patches), len(matches), regions),
                 "n_tests": n_tests,
+                "skipped_targets": _skipped_list(skipped),
             },
             localization=localization,
         )
@@ -933,6 +952,7 @@ class ForensicsEngine:
         plain = passes[0][0]
         stats = self._stats(plain.stats["source_patches"], len(matches), regions)
         stats["n_tests"] = n_passes * plain.stats.get("n_tests", 0.0)
+        stats["skipped_targets"] = _merge_skipped(r.stats for r, *_ in passes)
         return MatchResult(
             matches=matches,
             best_match=best_match,
@@ -1023,8 +1043,12 @@ class ForensicsEngine:
         target_ids,
         jpeg_sigma=0.0,
         mirror_width=None,
+        skipped=None,
     ):
-        """k-NN search plus the per-patch chi-square pre-filter, vectorized."""
+        """k-NN search plus the per-patch chi-square pre-filter, vectorized.
+
+        Targets whose pixels can't be loaded are recorded in ``skipped`` (id -> reason).
+        """
         k = self.config.k_neighbors
         if self._self_min_offset is not None:
             # A patch's nearest neighbours in its own image are mostly itself and
@@ -1048,7 +1072,7 @@ class ForensicsEngine:
 
         for owner in np.unique(owners):
             image_id = hits.image_ids[owner]
-            target = self._load_target(image_id)
+            target = self._load_target(image_id, skipped)
             if target is None:
                 continue
             sel = owners == owner
@@ -1530,16 +1554,20 @@ class ForensicsEngine:
             )
         return engine
 
-    def _load_target(self, image_id: str) -> Optional[_Target]:
-        """The target with patches in memory, re-extracting them from disk if needed."""
+    def _load_target(
+        self, image_id: str, skipped: Optional[Dict[str, str]] = None
+    ) -> Optional[_Target]:
+        """The target with patches in memory, re-extracting them from disk if needed.
+
+        When it can't be loaded, the reason goes into ``skipped`` under its id.
+        """
         target = self._targets.get(image_id)
         if target is None or target.levels is not None:
             return target
         with self._load_lock:  # parallel search passes may ask for the same target
-            return self._reload_target(image_id)
-
-    def _reload_target(self, image_id: str) -> Optional[_Target]:
-        target, _ = self._reload_or_reason(image_id)
+            target, reason = self._reload_or_reason(image_id)
+        if target is None and skipped is not None:
+            skipped[image_id] = reason
         return target
 
     def _reload_or_reason(self, image_id: str) -> Tuple[Optional[_Target], str]:
@@ -1684,6 +1712,20 @@ def _resolve_in(path: Optional[str], root: Optional[str]) -> Optional[str]:
         return os.path.join(root, path)
     rebased = os.path.join(root, os.path.basename(path))
     return rebased if os.path.exists(rebased) else path
+
+
+def _skipped_list(skipped: Dict[str, str]) -> List[Dict[str, str]]:
+    """JSON-friendly form of a skipped-targets map, for ``MatchResult.stats``."""
+    return [{"image_id": i, "reason": r} for i, r in skipped.items()]
+
+
+def _merge_skipped(stats) -> List[Dict[str, str]]:
+    """Union of several passes' ``skipped_targets``, one entry per target (first reason)."""
+    merged: Dict[str, str] = {}
+    for s in stats:
+        for entry in s.get("skipped_targets", []):
+            merged.setdefault(entry["image_id"], entry["reason"])
+    return _skipped_list(merged)
 
 
 def _resize(image: np.ndarray, scale: float) -> np.ndarray:

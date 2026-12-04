@@ -123,7 +123,7 @@ complete new snapshot of the index into that directory and then switches to
 it atomically, so a crash leaves the last complete save. Indexed images are
 kept there as lossless PNGs, because a reloaded index re-reads patches from
 them; the snapshot records each PNG's SHA-256, and a target whose file no
-longer matches it is skipped with a warning.
+longer matches it is skipped and listed in `/match`'s `unavailable_targets`.
 Moving the whole directory keeps the hashes. A save rewrites the whole index, so it gets slower as the index grows;
 files aren't fsynced, so a power cut (unlike a process crash) can lose the
 last save. A saved index keeps the patch size and other index-shaping settings
@@ -481,7 +481,9 @@ curl -X POST "http://localhost:8000/match?target_ids=suspect_photo_001,suspect_p
     "source_patches": 123456,
     "total_matches": 2458,
     "coherent_regions": 1,
-    "significant_regions": 1
+    "significant_regions": 1,
+    "n_tests": 1234567.0,
+    "skipped_targets": []
   },
   "heatmap_base64": "iVBORw0KGgoAAAANSUhEUgAA...",
   "unavailable_targets": []
@@ -508,10 +510,19 @@ curl -X POST "http://localhost:8000/match?target_ids=suspect_photo_001,suspect_p
   - `confidence`: Ranking heuristic (mean fit p-value x log2 size)
   - `source_bbox`/`target_bbox`: Bounding boxes (x, y, width, height)
 - `stats`: Search statistics
+  - `skipped_targets`: `[{"image_id", "reason"}]` for searched targets the
+    engine couldn't check. `reason` is `file_missing`, `hash_mismatch` (the
+    file changed since it was indexed), `patch_count_mismatch` (same, for
+    snapshots saved before hashes were stored) or `unreadable` (the file
+    doesn't decode)
 - `heatmap_base64`: Base64-encoded PNG heatmap (if requested)
-- `unavailable_targets`: Searched targets whose image file is missing (see
-  `GET /targets`); they can't produce a match, so `detected: false` says
-  nothing about them
+- `unavailable_targets`: Searched targets that couldn't be checked: the image
+  file is missing (also flagged by `GET /targets`), changed since it was
+  indexed, or unreadable (reasons in `stats.skipped_targets`). They can't
+  produce a match, so `detected: false` says nothing about them. A changed
+  file is only noticed when the search needs that target's pixels, that is
+  when its indexed descriptors had candidate matches; a target with none
+  was compared against what was indexed and is not listed
 
 **Status Codes:**
 - `200 OK`: Matching completed

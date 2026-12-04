@@ -131,3 +131,82 @@ class TestLegacyBundle:
         Image.fromarray(np.zeros_like(splice.donor) + 128).save(image)  # flat
         loaded = ForensicsEngine.load(str(tmp_path / "bundle"))
         assert loaded._load_target("donor") is None
+
+
+def _mirror_file(splice, image):
+    Image.fromarray(np.ascontiguousarray(splice.donor[:, ::-1])).save(image)
+
+
+class TestSkippedTargets:
+    def test_clean_match_reports_none_skipped(self, splice, tmp_path):
+        _indexed_bundle(splice, tmp_path)
+        loaded = ForensicsEngine.load(str(tmp_path / "bundle"))
+        assert loaded.match(splice.tampered).stats["skipped_targets"] == []
+
+    def test_changed_target_is_reported(self, splice, tmp_path):
+        image = _indexed_bundle(splice, tmp_path)
+        _mirror_file(splice, image)
+        loaded = ForensicsEngine.load(str(tmp_path / "bundle"))
+        result = loaded.match(splice.tampered)
+        assert result.stats["skipped_targets"] == [
+            {"image_id": "donor", "reason": "hash_mismatch"}
+        ]
+        json.dumps(result.stats)  # stays serialisable
+
+    def test_missing_target_is_reported(self, splice, tmp_path):
+        image = _indexed_bundle(splice, tmp_path)
+        image.unlink()
+        loaded = ForensicsEngine.load(str(tmp_path / "bundle"))
+        assert loaded.match(splice.tampered).stats["skipped_targets"] == [
+            {"image_id": "donor", "reason": "file_missing"}
+        ]
+
+    def test_thorough_reports_each_target_once(self, splice, tmp_path):
+        image = _indexed_bundle(splice, tmp_path, thorough=True)
+        _mirror_file(splice, image)
+        loaded = ForensicsEngine.load(str(tmp_path / "bundle"))
+        assert loaded.match(splice.tampered).stats["skipped_targets"] == [
+            {"image_id": "donor", "reason": "hash_mismatch"}
+        ]
+
+    def test_report_distinguishes_incomplete_search(self, splice, tmp_path):
+        from splicetrail.report import build_report
+
+        image = _indexed_bundle(splice, tmp_path)
+        loaded = ForensicsEngine.load(str(tmp_path / "bundle"))
+        clean = build_report(result=loaded.match(splice.tampered), config=loaded.config)
+        assert clean["result"]["all_targets_checked"] is True
+        assert clean["result"]["skipped_targets"] == []
+
+        _mirror_file(splice, image)
+        loaded = ForensicsEngine.load(str(tmp_path / "bundle"))
+        report = build_report(
+            result=loaded.match(splice.tampered), config=loaded.config
+        )
+        assert report["result"]["all_targets_checked"] is False
+        assert report["result"]["skipped_targets"] == [
+            {"image_id": "donor", "reason": "hash_mismatch"}
+        ]
+
+    @pytest.mark.parametrize("command", ["search", "scan"])
+    def test_cli_warns_when_targets_skipped(self, splice, tmp_path, command):
+        from click.testing import CliRunner
+
+        from splicetrail.cli import cli
+
+        image = _indexed_bundle(splice, tmp_path)
+        source = tmp_path / "source.png"
+        Image.fromarray(splice.tampered).save(source)
+        args = {
+            "search": ["search", str(source), str(tmp_path / "bundle")],
+            "scan": ["scan", str(tmp_path / "bundle"), str(source)],
+        }[command]
+        ok = CliRunner().invoke(cli, args)
+        assert ok.exit_code == 0, ok.output
+        assert "Warning" not in ok.output
+
+        _mirror_file(splice, image)
+        out = CliRunner().invoke(cli, args)
+        assert out.exit_code == 0, out.output
+        assert "Warning: 1 indexed target(s) could not be checked" in out.output
+        assert "donor (hash_mismatch)" in out.output

@@ -629,6 +629,22 @@ def test_legacy_absolute_paths_rebase_onto_moved_dir(sample, tmp_path, monkeypat
     assert body["detected"]
 
 
+def test_changed_target_image_is_listed_unavailable(sample, tmp_path, monkeypatch):
+    _index(_persistent_app(monkeypatch, tmp_path), "t0", sample.donor)
+    (name,) = os.listdir(tmp_path / "images")
+    mirrored = np.ascontiguousarray(sample.donor[:, ::-1])
+    Image.fromarray(mirrored).save(tmp_path / "images" / name)
+
+    client = _persistent_app(monkeypatch, tmp_path)
+    body = client.post("/match", files={"file": _png(sample.tampered)}).json()
+    assert body["unavailable_targets"] == ["t0"]
+    assert body["stats"]["skipped_targets"] == [
+        {"image_id": "t0", "reason": "hash_mismatch"}
+    ]
+    # The file is still there, so /targets can't tell; /match is what reports it.
+    assert client.get("/targets").json()["targets"][0]["image_available"] is True
+
+
 def test_missing_target_image_is_reported(sample, tmp_path, monkeypatch, caplog):
     _index(_persistent_app(monkeypatch, tmp_path), "t0", sample.donor)
     for name in os.listdir(tmp_path / "images"):

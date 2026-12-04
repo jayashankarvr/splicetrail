@@ -76,7 +76,7 @@ class TestBuildReport:
         report = build_report(
             result=_result([]), config=Config(), source_path=path, source_image=image
         )
-        assert report["schema_version"] == "2.2"
+        assert report["schema_version"] == SCHEMA_VERSION
         hashes = report["inputs"]["source"]["hashes"]
         pdq = hash_image(image, ["pdq"])[0]
         assert hashes["pdq"] == {"hash": pdq.hex, "quality": pdq.quality}

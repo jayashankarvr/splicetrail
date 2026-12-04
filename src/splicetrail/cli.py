@@ -98,6 +98,18 @@ def safe_load_image(path: str) -> np.ndarray:
     return img
 
 
+def warn_skipped(skipped) -> None:
+    """Say which indexed targets a search couldn't check, so no match isn't read as a clean result."""
+    if not skipped:
+        return
+    listed = ", ".join(f"{s['image_id']} ({s['reason']})" for s in skipped)
+    click.echo(
+        f"\nWarning: {len(skipped)} indexed target(s) could not be checked, so they "
+        f"may hold matches not shown here: {listed}. Restore or re-index them.",
+        err=True,
+    )
+
+
 def echo_regions(result, limit: int = 5) -> None:
     """Print the most significant regions, or say there are none."""
     significant = result.significant_regions
@@ -326,6 +338,7 @@ def search(
     click.echo(f"\nSource patches: {result.stats['source_patches']}")
     click.echo(f"Patch matches: {result.stats['total_matches']}")
     echo_regions(result, limit=top_k)
+    warn_skipped(result.stats.get("skipped_targets"))
 
 
 @cli.command()
@@ -372,6 +385,12 @@ def scan(index_file: str, sources, fdr: float):
             f"  {owner[id(region)]}: ({x},{y}) {w}x{h} <- {region.image_id}, "
             f"{len(region.matches)} patches, log10 NFA {region.log10_nfa:.1f}"
         )
+    skipped = {
+        s["image_id"]: s
+        for res in results.values()
+        for s in res.stats.get("skipped_targets", [])
+    }
+    warn_skipped(list(skipped.values()))
 
 
 @cli.command()

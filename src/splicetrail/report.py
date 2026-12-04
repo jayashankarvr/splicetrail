@@ -40,7 +40,11 @@ log = logging.getLogger(__name__)
 #      source to target (use the two bboxes). Config records the search settings.
 # 2.2: image entries under "inputs" gain "hashes" (PDQ, pHash, and libpHash when
 #      installed), left out when the optional hashing packages aren't there.
-SCHEMA_VERSION = "2.2"
+# 2.3: result gains "skipped_targets" ([{image_id, reason}] for indexed targets
+#      that couldn't be checked: file missing, changed since indexing, or
+#      unreadable) and "all_targets_checked", so "no match" can be told apart
+#      from "not every target was checked".
+SCHEMA_VERSION = "2.3"
 
 # Config fields worth recording for reproducibility (kept deliberately small and
 # forensically relevant rather than dumping the whole Config).
@@ -294,6 +298,7 @@ def build_report(
             }
         )
 
+    skipped = list(result.stats.get("skipped_targets", []))
     return {
         "schema_version": SCHEMA_VERSION,
         "tool": {"name": "splicetrail", "version": tool_version},
@@ -311,6 +316,8 @@ def build_report(
             "localization": localization,
             "best_match": _match_dict(result.best_match),
             "coherent_regions": regions,
+            "all_targets_checked": not skipped,
+            "skipped_targets": skipped,
             "stats": dict(result.stats),
         },
         "cues": cues,
