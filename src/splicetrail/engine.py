@@ -1649,15 +1649,23 @@ class ForensicsEngine:
 
         if image.dtype == np.uint8:
             result = image.astype(np.float32) / 255.0
-        elif image.dtype == np.float32 and image.max() <= 1.0:
-            result = image
         else:
-            max_val = image.max()
-            if not np.isfinite(max_val):
+            low, max_val = image.min(), image.max()
+            if not (np.isfinite(low) and np.isfinite(max_val)):
                 raise InvalidImageError("Image contains NaN or infinite values")
-            if max_val == 0:
-                raise InvalidImageError("Image is completely black (all zeros)")
-            result = image.astype(np.float32) / max_val
+            # Scaling by the max would leave negatives below 0, outside the
+            # [0, 1] every later stage assumes.
+            if low < 0:
+                raise InvalidImageError(
+                    f"Image has negative values (min {float(low):g}); "
+                    f"expected values in [0, 1] or [0, 255]"
+                )
+            if image.dtype == np.float32 and max_val <= 1.0:
+                result = image
+            else:
+                if max_val == 0:
+                    raise InvalidImageError("Image is completely black (all zeros)")
+                result = image.astype(np.float32) / max_val
 
         if np.any(~np.isfinite(result)):
             raise InvalidImageError("Image contains NaN or infinite values")
