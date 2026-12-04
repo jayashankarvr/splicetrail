@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-05
+
 ### Added
 - `/index` responses list the targets evicted to stay under `SPLICETRAIL_MAX_TARGETS` in a new `evicted` field (empty by default), so a capped index no longer drops targets silently. In Python, `ForensicsEngine.last_evicted` holds the ids the last `index_target` call evicted.
 - **Opt-in CORS**: `SPLICETRAIL_CORS_ORIGINS` (comma-separated exact origins) lets browser pages on those origins call the API with `GET`, `POST`, `DELETE` and `HEAD` and the `X-API-Key` and `Content-Type` headers, without credentials. Unset or empty sends no CORS headers, as before. Preflights need no API key; real requests still do. A malformed origin, or `*` together with `SPLICETRAIL_API_KEY`, stops startup.
