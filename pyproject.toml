@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "splicetrail"
-version = "0.3.1"
+version = "0.3.2"
 description = "Find where image regions were copied from, across images or within one, with calibrated significance"
 readme = "README.md"
 license = "Apache-2.0"
@@ -56,6 +56,8 @@ api = [
     "fastapi>=0.93.0",
     "uvicorn>=0.15.0",
     "python-multipart>=0.0.5",
+    # FastAPI telemetry breaks with opentelemetry-api 1.46.0 (TypeError on every request)
+    "opentelemetry-api<1.46",
 ]
 # Perceptual hashing (PDQ, pHash)
 hash = [
@@ -76,6 +78,8 @@ full = [
     "fastapi>=0.93.0",
     "uvicorn>=0.15.0",
     "python-multipart>=0.0.5",
+    # FastAPI telemetry breaks with opentelemetry-api 1.46.0 (TypeError on every request)
+    "opentelemetry-api<1.46",
     "opencv-python-headless>=4.6.0",
     "scikit-image>=0.19.0",
     "kaggle>=1.5.0",
