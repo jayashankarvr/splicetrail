@@ -113,7 +113,9 @@ Read from the environment when the server starts:
 | `SPLICETRAIL_CORS_ORIGINS` | unset (no CORS headers) | Comma-separated origins whose browser pages may call the API, e.g. `https://app.example.com,http://localhost:3000`; see [CORS](#cors) |
 
 The engine settings (`SPLICETRAIL_PATCH_SIZE`, `SPLICETRAIL_THOROUGH` and the
-others) are listed in the README under Environment Variables.
+others) are listed in the README under Environment Variables. A numeric setting
+that is malformed, out of range, `nan` or `inf` stops the server at startup
+with an error naming the variable.
 
 **Limits that aren't configurable:** uploads are capped at 50 MB, and `/hash`
 accepts images up to 50 megapixels (or the pixel cap, if that is higher).
@@ -122,7 +124,9 @@ accepts images up to 50 megapixels (or the pixel cap, if that is higher).
 complete new snapshot of the index into that directory and then switches to
 it atomically, so a crash leaves the last complete save. Indexed images are
 kept there as lossless PNGs, because a reloaded index re-reads patches from
-them. A save rewrites the whole index, so it gets slower as the index grows;
+them; the snapshot records each PNG's SHA-256, and a target whose file no
+longer matches it is skipped and listed in `/match`'s `unavailable_targets`.
+Moving the whole directory keeps the hashes. A save rewrites the whole index, so it gets slower as the index grows;
 files aren't fsynced, so a power cut (unlike a process crash) can lose the
 last save. A saved index keeps the patch size and other index-shaping settings
 it was built with, whatever the server is started with. If the directory
@@ -328,6 +332,7 @@ Index a target image for later matching.
 - Max image pixels: `SPLICETRAIL_MAX_IMAGE_PIXELS` (default 500,000)
 - `image_id` max length: 255 characters
 - Past `SPLICETRAIL_MAX_TARGETS` targets (default 1000), the oldest is evicted
+  and its id returned in `evicted`
 
 **Example:**
 ```bash
@@ -341,9 +346,14 @@ curl -X POST "http://localhost:8000/index?image_id=suspect_photo_001" \
   "success": true,
   "image_id": "suspect_photo_001",
   "patches_indexed": 456789,
-  "message": "Indexed 456789 patches from target.jpg"
+  "message": "Indexed 456789 patches from target.jpg",
+  "evicted": []
 }
 ```
+
+- `evicted`: ids of targets removed by this request to stay under
+  `SPLICETRAIL_MAX_TARGETS`, oldest first (empty when nothing was evicted).
+  With `SPLICETRAIL_INDEX_DIR` their saved images are deleted too
 
 **Status Codes:**
 - `200 OK`: Image indexed successfully
@@ -479,7 +489,9 @@ curl -X POST "http://localhost:8000/match?target_ids=suspect_photo_001,suspect_p
     "source_patches": 123456,
     "total_matches": 2458,
     "coherent_regions": 1,
-    "significant_regions": 1
+    "significant_regions": 1,
+    "n_tests": 1234567.0,
+    "skipped_targets": []
   },
   "heatmap_base64": "iVBORw0KGgoAAAANSUhEUgAA...",
   "unavailable_targets": []
@@ -506,10 +518,19 @@ curl -X POST "http://localhost:8000/match?target_ids=suspect_photo_001,suspect_p
   - `confidence`: Ranking heuristic (mean fit p-value x log2 size)
   - `source_bbox`/`target_bbox`: Bounding boxes (x, y, width, height)
 - `stats`: Search statistics
+  - `skipped_targets`: `[{"image_id", "reason"}]` for searched targets the
+    engine couldn't check. `reason` is `file_missing`, `hash_mismatch` (the
+    file changed since it was indexed), `patch_count_mismatch` (same, for
+    snapshots saved before hashes were stored) or `unreadable` (the file
+    doesn't decode)
 - `heatmap_base64`: Base64-encoded PNG heatmap (if requested)
-- `unavailable_targets`: Searched targets whose image file is missing (see
-  `GET /targets`); they can't produce a match, so `detected: false` says
-  nothing about them
+- `unavailable_targets`: Searched targets that couldn't be checked: the image
+  file is missing (also flagged by `GET /targets`), changed since it was
+  indexed, or unreadable (reasons in `stats.skipped_targets`). They can't
+  produce a match, so `detected: false` says nothing about them. A changed
+  file is only noticed when the search needs that target's pixels, that is
+  when its indexed descriptors had candidate matches; a target with none
+  was compared against what was indexed and is not listed
 
 **Status Codes:**
 - `200 OK`: Matching completed
@@ -886,8 +907,8 @@ export SPLICETRAIL_MAX_TARGETS=100
 ```
 
 When the limit is reached, the least recently indexed targets are evicted and
-their descriptors removed from the index. The API uses 1000 when the variable
-isn't set.
+their descriptors removed from the index; the `/index` response that caused it
+lists them in `evicted`. The API uses 1000 when the variable isn't set.
 
 ---
 

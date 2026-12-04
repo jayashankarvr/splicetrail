@@ -21,8 +21,12 @@ luminance because JPEG keeps it at full resolution while subsampling color.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import io
 import json
+import math
 import os
+import struct
 import threading
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -53,6 +57,7 @@ from splicetrail.extraction.orientation import (
 from splicetrail.extraction.pyramid import ImagePyramid
 from splicetrail.jpeg import quantization_sigma
 from splicetrail.logging_config import get_logger
+from splicetrail.report import sha256_file
 from splicetrail.search.index import ANNIndex
 from splicetrail.verification.affine import AffineVerifier, fit_gain_offset_batch
 from splicetrail.verification.coherence import (
@@ -72,7 +77,9 @@ _MAX_REGIONS = 100
 # Pixel pairs used for one region-level color fit. Plenty for 12 parameters.
 _MAX_FIT_PIXELS = 20000
 _FIT_CHUNK = 20000
-_BUNDLE_VERSION = 1
+# 2: each target row gains the SHA-256 of its image file (null when it had none).
+_BUNDLE_VERSION = 2
+_READABLE_BUNDLE_VERSIONS = (1, 2)
 # Rotation-invariant mode: matches within this angle of a region's rotation agree.
 _ANGLE_TOLERANCE = float(np.radians(15))
 
@@ -156,6 +163,12 @@ def _env_float(
             f"Expected number, got: {type(val_str).__name__}. "
             f"Example: {key}={default}"
         ) from e
+
+    # float() accepts "nan" and "inf", which slip past the range checks below.
+    if not math.isfinite(val):
+        raise ConfigurationError(
+            f"Value for {key}='{val_str}' must be a finite number. Example: {key}={default}"
+        )
 
     if min_val is not None and val < min_val:
         raise ConfigurationError(
@@ -332,6 +345,15 @@ class Config:
     )
 
     def __post_init__(self):
+        # First, because NaN passes every comparison below and infinity passes
+        # the minimum-only ones. No field is meant to take either.
+        for f in dataclasses.fields(self):
+            value = getattr(self, f.name)
+            for item in value if isinstance(value, (list, tuple)) else [value]:
+                if isinstance(item, (float, np.floating)) and not math.isfinite(item):
+                    raise ConfigurationError(
+                        f"{f.name} must be a finite number, got {value}"
+                    )
         if not (3 <= self.patch_size <= 16):
             raise ConfigurationError(
                 f"patch_size must be between 3 and 16, got {self.patch_size}"
@@ -454,6 +476,9 @@ class _Target:
     ring_planes: Optional[Tuple[np.ndarray, ...]] = (
         None  # rotation mode: float32 colour planes, made once
     )
+    # SHA-256 of the file at ``path`` when indexed; None for in-memory targets
+    # and for bundles written before hashes were stored.
+    sha256: Optional[str] = None
 
 
 @dataclass
@@ -510,7 +535,11 @@ class ForensicsEngine:
                 min_size=self.config.pyramid_min_size,
             )
         self._targets: "OrderedDict[str, _Target]" = OrderedDict()
+        # Ids the last index_target call evicted to stay under max_targets.
+        self.last_evicted: List[str] = []
         self._load_lock = threading.Lock()
+        # Legacy targets (no stored hash) already warned about, to warn once each.
+        self._unhashed_warned: set = set()
         # thorough: rotated copies need their own index (ring descriptors), so a
         # second engine in rotation mode searches alongside this one.
         self._rotated: Optional["ForensicsEngine"] = None
@@ -525,6 +554,8 @@ class ForensicsEngine:
                     query_scales=[1.0],
                 )
             )
+            # One warning per legacy target, not one per engine.
+            self._rotated._unhashed_warned = self._unhashed_warned
         # Set only on the private engine match_self builds: search the image
         # against itself, ignoring offsets shorter than this.
         self._self_min_offset: Optional[int] = None
@@ -556,17 +587,24 @@ class ForensicsEngine:
 
         Raises:
             TargetExistsError: if ``image_id`` is already indexed
+
+        Targets evicted to stay under ``max_targets`` are listed in
+        ``last_evicted`` afterwards.
         """
+        self.last_evicted = []
         if image_id in self._targets:
             raise TargetExistsError(f"Target '{image_id}' is already indexed")
         image = self._normalize_image(image)
         target, descriptors = self._describe_target(image)
         # Evict only once the new target is ready, so a failure above costs nothing.
-        self._evict_lru_if_needed()
+        self.last_evicted = self._evict_lru_if_needed()
         self.index.add(image_id, descriptors)
         if jpeg_sigma is None:
             jpeg_sigma = (quantization_sigma(image_path) if image_path else None) or 0.0
         target.path, target.jpeg_sigma = image_path, float(jpeg_sigma)
+        # Reloading re-reads pixels from the file and pairs them with these
+        # descriptors, so record what the file was to catch it changing.
+        target.sha256 = sha256_file(image_path) if image_path else None
         self._targets[image_id] = target
         if self._rotated is not None:
             try:
@@ -655,15 +693,19 @@ class ForensicsEngine:
         descriptors, keep = self.descriptor.compute_batch(patches)
         return patches[keep], coords[keep], descriptors[keep]
 
-    def _evict_lru_if_needed(self) -> None:
+    def _evict_lru_if_needed(self) -> List[str]:
+        """Evict the oldest targets until there is room for one more; returns their ids."""
+        evicted: List[str] = []
         if self.config.max_targets is None:
-            return
+            return evicted
         while len(self._targets) >= self.config.max_targets:
             oldest_id = next(iter(self._targets))
             logger.warning(
                 f"Max targets ({self.config.max_targets}) reached. Evicting oldest target: {oldest_id}"
             )
             self.remove_target(oldest_id)
+            evicted.append(oldest_id)
+        return evicted
 
     def remove_target(self, image_id: str) -> bool:
         """Remove a target and its descriptors. Returns False if it wasn't indexed."""
@@ -737,6 +779,7 @@ class ForensicsEngine:
         stats = self._stats(results[0].stats["source_patches"], len(matches), regions)
         # The union of the searches' hypotheses (each region NFA carries the factor).
         stats["n_tests"] = sum(r.stats.get("n_tests", 0.0) for r in results)
+        stats["skipped_targets"] = _merge_skipped(r.stats for r in results)
         stats["searches"] = ["translation", "rotation"]
         return MatchResult(
             matches=matches,
@@ -811,18 +854,35 @@ class ForensicsEngine:
         source_shape = (int(source_image.shape[0]), int(source_image.shape[1]))
         src_patches, src_coords, descriptors = self._extract(source_image)
 
+        # Targets that can't be checked, with why: a missing file is known up
+        # front; a changed or unreadable one only once its pixels are needed.
+        wanted = None if target_ids is None else set(target_ids)
+        skipped: Dict[str, str] = {
+            t: "file_missing"
+            for t in self._targets
+            if (wanted is None or t in wanted) and not self.target_image_available(t)
+        }
         if len(src_patches) == 0 or self.index.size == 0:
             return MatchResult(
                 MatchList.empty(self.config.patch_size),
                 None,
                 None,
                 [],
-                self._stats(len(src_patches), 0, []),
+                {
+                    **self._stats(len(src_patches), 0, []),
+                    "skipped_targets": _skipped_list(skipped),
+                },
                 localization=localize_region([], source_shape),
             )
 
         candidates, verified_per_target = self._verified_candidates(
-            src_patches, src_coords, descriptors, target_ids, jpeg_sigma, mirror_width
+            src_patches,
+            src_coords,
+            descriptors,
+            target_ids,
+            jpeg_sigma,
+            mirror_width,
+            skipped=skipped,
         )
         matches = candidates.matches
 
@@ -864,6 +924,7 @@ class ForensicsEngine:
             stats={
                 **self._stats(len(src_patches), len(matches), regions),
                 "n_tests": n_tests,
+                "skipped_targets": _skipped_list(skipped),
             },
             localization=localization,
         )
@@ -920,6 +981,7 @@ class ForensicsEngine:
         plain = passes[0][0]
         stats = self._stats(plain.stats["source_patches"], len(matches), regions)
         stats["n_tests"] = n_passes * plain.stats.get("n_tests", 0.0)
+        stats["skipped_targets"] = _merge_skipped(r.stats for r, *_ in passes)
         return MatchResult(
             matches=matches,
             best_match=best_match,
@@ -1010,8 +1072,12 @@ class ForensicsEngine:
         target_ids,
         jpeg_sigma=0.0,
         mirror_width=None,
+        skipped=None,
     ):
-        """k-NN search plus the per-patch chi-square pre-filter, vectorized."""
+        """k-NN search plus the per-patch chi-square pre-filter, vectorized.
+
+        Targets whose pixels can't be loaded are recorded in ``skipped`` (id -> reason).
+        """
         k = self.config.k_neighbors
         if self._self_min_offset is not None:
             # A patch's nearest neighbours in its own image are mostly itself and
@@ -1035,7 +1101,7 @@ class ForensicsEngine:
 
         for owner in np.unique(owners):
             image_id = hits.image_ids[owner]
-            target = self._load_target(image_id)
+            target = self._load_target(image_id, skipped)
             if target is None:
                 continue
             sel = owners == owner
@@ -1430,6 +1496,7 @@ class ForensicsEngine:
                     t.shape[0],
                     t.shape[1],
                     t.jpeg_sigma,
+                    t.sha256,
                 ]
                 for image_id, t in self._targets.items()
             ],
@@ -1454,7 +1521,7 @@ class ForensicsEngine:
                 state = json.load(f)
         except FileNotFoundError as e:
             raise IndexStoreError(f"no engine bundle at {path}.engine.json") from e
-        if state.get("version") != _BUNDLE_VERSION:
+        if state.get("version") not in _READABLE_BUNDLE_VERSIONS:
             raise IndexStoreError(
                 f"unsupported bundle version {state.get('version')!r}"
             )
@@ -1492,12 +1559,15 @@ class ForensicsEngine:
         if "ivf_nprobe" in overrides:
             index.set_nprobe(engine.config.ivf_nprobe)
         for image_id, image_path, h, w, *rest in state["targets"]:
-            # Bundles written before JPEG-aware noise have no jpeg_sigma column.
+            # Bundles written before JPEG-aware noise have no jpeg_sigma column,
+            # and those before version 2 no hash column.
             jpeg_sigma = float(rest[0]) if rest else 0.0
+            sha256 = rest[1] if len(rest) > 1 else None
             engine._targets[image_id] = _Target(
                 shape=(int(h), int(w)),
                 path=image_path,
                 jpeg_sigma=jpeg_sigma,
+                sha256=sha256,
             )
         if engine._rotated is not None:
             if not os.path.exists(f"{path}.rotated.engine.json"):
@@ -1511,35 +1581,83 @@ class ForensicsEngine:
                 f"{path}.rotated",
                 **{k: v for k, v in overrides.items() if k not in geometry},
             )
+            engine._rotated._unhashed_warned = engine._unhashed_warned
         return engine
 
-    def _load_target(self, image_id: str) -> Optional[_Target]:
-        """The target with patches in memory, re-extracting them from disk if needed."""
+    def _load_target(
+        self, image_id: str, skipped: Optional[Dict[str, str]] = None
+    ) -> Optional[_Target]:
+        """The target with patches in memory, re-extracting them from disk if needed.
+
+        When it can't be loaded, the reason goes into ``skipped`` under its id.
+        """
         target = self._targets.get(image_id)
         if target is None or target.levels is not None:
             return target
         with self._load_lock:  # parallel search passes may ask for the same target
-            return self._reload_target(image_id)
+            target, reason = self._reload_or_reason(image_id)
+        if target is None and skipped is not None:
+            skipped[image_id] = reason
+        return target
 
-    def _reload_target(self, image_id: str) -> Optional[_Target]:
+    def _reload_or_reason(self, image_id: str) -> Tuple[Optional[_Target], str]:
+        """Reload a target's pixels, or None and why it can't be checked."""
         target = self._targets[image_id]
         if target.levels is not None:
-            return target
-        if not target.path or not os.path.exists(target.path):
+            return target, ""
+        try:
+            if not target.path:
+                raise FileNotFoundError
+            with open(target.path, "rb") as f:
+                data = f.read()
+        except OSError:
             logger.warning(
                 f"Can't verify matches against '{image_id}': image file not available"
             )
-            return None
-        image = self._normalize_image(load_image(target.path))
+            return None, "file_missing"
+        # The bytes that are hashed are the bytes decoded, so the file can't
+        # change in between.
+        if target.sha256 is not None:
+            if hashlib.sha256(data).hexdigest() != target.sha256:
+                logger.warning(
+                    f"Skipping target '{image_id}': its image file {target.path} "
+                    f"changed since it was indexed (content hash differs); re-index it"
+                )
+                return None, "hash_mismatch"
+        elif image_id not in self._unhashed_warned:
+            self._unhashed_warned.add(image_id)
+            logger.warning(
+                f"Target '{image_id}' was indexed before content hashes were stored, so "
+                f"its image file can't be verified by hash, only by patch count; "
+                f"re-index it to protect it"
+            )
+        try:
+            with Image.open(io.BytesIO(data)) as decoded:
+                pixels = np.array(decoded.convert("RGB"))
+            image = self._normalize_image(pixels)
+        # PIL raises SyntaxError and struct.error for some truncated files too.
+        except (
+            OSError,
+            ValueError,
+            SyntaxError,
+            struct.error,
+            Image.DecompressionBombError,
+        ) as e:
+            logger.warning(
+                f"Skipping target '{image_id}': can't decode its image file: {e}"
+            )
+            return None, "unreadable"
         fresh, descriptors = self._describe_target(image)
         if len(descriptors) != self.index.count(image_id):
             logger.warning(
-                f"'{image_id}' changed on disk since it was indexed; skipping it"
+                f"Skipping target '{image_id}': its image changed on disk since it was "
+                f"indexed (patch count differs); re-index it"
             )
-            return None
+            return None, "patch_count_mismatch"
         fresh.path, fresh.jpeg_sigma = target.path, target.jpeg_sigma
+        fresh.sha256 = target.sha256
         self._targets[image_id] = fresh
-        return fresh
+        return fresh, ""
 
     # ------------------------------------------------------------------
 
@@ -1552,15 +1670,23 @@ class ForensicsEngine:
 
         if image.dtype == np.uint8:
             result = image.astype(np.float32) / 255.0
-        elif image.dtype == np.float32 and image.max() <= 1.0:
-            result = image
         else:
-            max_val = image.max()
-            if not np.isfinite(max_val):
+            low, max_val = image.min(), image.max()
+            if not (np.isfinite(low) and np.isfinite(max_val)):
                 raise InvalidImageError("Image contains NaN or infinite values")
-            if max_val == 0:
-                raise InvalidImageError("Image is completely black (all zeros)")
-            result = image.astype(np.float32) / max_val
+            # Scaling by the max would leave negatives below 0, outside the
+            # [0, 1] every later stage assumes.
+            if low < 0:
+                raise InvalidImageError(
+                    f"Image has negative values (min {float(low):g}); "
+                    f"expected values in [0, 1] or [0, 255]"
+                )
+            if image.dtype == np.float32 and max_val <= 1.0:
+                result = image
+            else:
+                if max_val == 0:
+                    raise InvalidImageError("Image is completely black (all zeros)")
+                result = image.astype(np.float32) / max_val
 
         if np.any(~np.isfinite(result)):
             raise InvalidImageError("Image contains NaN or infinite values")
@@ -1610,9 +1736,27 @@ class ForensicsEngine:
         and its image file is gone: such a target can never produce a match.
         """
         target = self._targets.get(image_id)
-        if target is None or target.levels is not None:
-            return target is not None
-        return target.path is not None and os.path.exists(target.path)
+        return target is not None and _image_available(target)
+
+    def targets_snapshot(self) -> List[Tuple[str, Tuple[int, int], bool]]:
+        """``(image_id, (height, width), image_available)`` for every target, in index order.
+
+        Safe to call without the caller's lock while another thread indexes
+        or removes targets: the one dict copy is atomic under the GIL, and
+        each row is read from the captured target record, never looked up
+        again, so a target removed meanwhile can't yield a half-filled row.
+        """
+        return [
+            (image_id, target.shape, _image_available(target))
+            for image_id, target in list(self._targets.items())
+        ]
+
+
+def _image_available(target: _Target) -> bool:
+    """Pixels in memory, or an image file to reload them from."""
+    if target.levels is not None:
+        return True
+    return target.path is not None and os.path.exists(target.path)
 
 
 def _relative_to(path: Optional[str], root: Optional[str]) -> Optional[str]:
@@ -1631,6 +1775,20 @@ def _resolve_in(path: Optional[str], root: Optional[str]) -> Optional[str]:
         return os.path.join(root, path)
     rebased = os.path.join(root, os.path.basename(path))
     return rebased if os.path.exists(rebased) else path
+
+
+def _skipped_list(skipped: Dict[str, str]) -> List[Dict[str, str]]:
+    """JSON-friendly form of a skipped-targets map, for ``MatchResult.stats``."""
+    return [{"image_id": i, "reason": r} for i, r in skipped.items()]
+
+
+def _merge_skipped(stats) -> List[Dict[str, str]]:
+    """Union of several passes' ``skipped_targets``, one entry per target (first reason)."""
+    merged: Dict[str, str] = {}
+    for s in stats:
+        for entry in s.get("skipped_targets", []):
+            merged.setdefault(entry["image_id"], entry["reason"])
+    return _skipped_list(merged)
 
 
 def _resize(image: np.ndarray, scale: float) -> np.ndarray:

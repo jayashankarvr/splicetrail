@@ -103,7 +103,8 @@ class MatchResponse(BaseModel):
     coherent_regions: List[CoherentRegionInfo] = []
     stats: Dict[str, Any]
     heatmap_base64: Optional[str] = None
-    # Targets searched that can't match because their image file is gone.
+    # Targets searched that couldn't be checked: image file gone, changed since
+    # indexing, or unreadable. stats["skipped_targets"] gives each one's reason.
     unavailable_targets: List[str] = []
 
 
@@ -114,6 +115,8 @@ class IndexResponse(BaseModel):
     image_id: str
     patches_indexed: int
     message: str
+    # Targets removed to stay under SPLICETRAIL_MAX_TARGETS, oldest first.
+    evicted: List[str] = []
 
 
 async def read_upload(file: "UploadFile", limit: Optional[int] = None) -> bytes:
@@ -596,7 +599,8 @@ def create_app(
                 # Keep memory in step with disk so a retry with this id works.
                 engine.remove_target(image_id)
                 raise
-        return count
+        # Read under the lock, before another request can index.
+        return count, list(engine.last_evicted)
 
     def remove_and_save(image_id):
         removed = engine.remove_target(image_id)
@@ -763,7 +767,9 @@ def create_app(
             image_id = f"img_{uuid.uuid4().hex[:12]}"
 
         try:
-            count = await run_locked(index_and_save, image_array, image_id, jpeg_sigma)
+            count, evicted = await run_locked(
+                index_and_save, image_array, image_id, jpeg_sigma
+            )
         except TargetExistsError:
             raise HTTPException(
                 status_code=409,
@@ -775,6 +781,7 @@ def create_app(
             image_id=image_id,
             patches_indexed=count,
             message=f"Indexed {count} patches from {file.filename}",
+            evicted=evicted,
         )
 
     @app.post("/match", response_model=MatchResponse)
@@ -888,7 +895,13 @@ def create_app(
                 coherent_regions=regions_info,
                 stats=result.stats,
                 heatmap_base64=heatmap_b64,
-                unavailable_targets=unavailable,
+                # The engine also finds files that changed or won't decode.
+                unavailable_targets=list(
+                    dict.fromkeys(
+                        unavailable
+                        + [s["image_id"] for s in result.stats["skipped_targets"]]
+                    )
+                ),
             )
 
         except ImageError as e:
@@ -1022,16 +1035,16 @@ def create_app(
     @app.get("/targets")
     async def list_targets():
         """List all indexed target images (ids and sizes; never server paths)."""
-        targets = []
-        for image_id in engine.target_ids:
-            shape = engine.get_target_shape(image_id)
-            targets.append(
-                {
-                    "image_id": image_id,
-                    "shape": {"height": shape[0], "width": shape[1]} if shape else None,
-                    "image_available": engine.target_image_available(image_id),
-                }
-            )
+        # No engine lock: a long match would hold this listing for up to
+        # SPLICETRAIL_LOCK_TIMEOUT. The snapshot is consistent on its own.
+        targets = [
+            {
+                "image_id": image_id,
+                "shape": {"height": shape[0], "width": shape[1]},
+                "image_available": available,
+            }
+            for image_id, shape, available in engine.targets_snapshot()
+        ]
         return {"targets": targets, "count": len(targets)}
 
     @app.delete("/targets/{image_id}")

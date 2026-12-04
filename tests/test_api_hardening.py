@@ -585,6 +585,28 @@ def test_snapshot_stores_image_names_not_paths(sample, tmp_path, monkeypatch):
     assert os.sep not in targets[0][1]
 
 
+def test_snapshot_keeps_image_hash_across_restart_and_move(
+    sample, tmp_path, monkeypatch
+):
+    import hashlib
+    import json
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    _index(_persistent_app(monkeypatch, a), "t0", sample.donor)
+
+    def rows(root):
+        snap = (root / "CURRENT").read_text()
+        return json.loads((root / snap / "engine.engine.json").read_text())["targets"]
+
+    name = rows(a)[0][1]
+    digest = hashlib.sha256((a / "images" / name).read_bytes()).hexdigest()
+    assert rows(a)[0][5] == digest
+    os.rename(a, b)
+    client = _persistent_app(monkeypatch, b)
+    _index(client, "t1", sample.tampered)  # loads, rebases, saves again
+    assert {r[0]: r[5] for r in rows(b)}["t0"] == digest
+
+
 def test_legacy_absolute_paths_rebase_onto_moved_dir(sample, tmp_path, monkeypatch):
     import json
 
@@ -605,6 +627,22 @@ def test_legacy_absolute_paths_rebase_onto_moved_dir(sample, tmp_path, monkeypat
         "/match", params={"target_ids": "t0"}, files={"file": _png(sample.tampered)}
     ).json()
     assert body["detected"]
+
+
+def test_changed_target_image_is_listed_unavailable(sample, tmp_path, monkeypatch):
+    _index(_persistent_app(monkeypatch, tmp_path), "t0", sample.donor)
+    (name,) = os.listdir(tmp_path / "images")
+    mirrored = np.ascontiguousarray(sample.donor[:, ::-1])
+    Image.fromarray(mirrored).save(tmp_path / "images" / name)
+
+    client = _persistent_app(monkeypatch, tmp_path)
+    body = client.post("/match", files={"file": _png(sample.tampered)}).json()
+    assert body["unavailable_targets"] == ["t0"]
+    assert body["stats"]["skipped_targets"] == [
+        {"image_id": "t0", "reason": "hash_mismatch"}
+    ]
+    # The file is still there, so /targets can't tell; /match is what reports it.
+    assert client.get("/targets").json()["targets"][0]["image_available"] is True
 
 
 def test_missing_target_image_is_reported(sample, tmp_path, monkeypatch, caplog):
@@ -810,3 +848,40 @@ def test_cors_malformed_origin_fails_at_startup(monkeypatch, bad):
     monkeypatch.setenv("SPLICETRAIL_CORS_ORIGINS", f"{ORIGIN},{bad}")
     with pytest.raises(ValueError, match="Bad origin"):
         create_app()
+
+
+def test_targets_listing_is_consistent_with_concurrent_delete(sample):
+    # /targets doesn't take the engine lock. Force the race deterministically:
+    # the target disappears between being listed and being looked up.
+    client = TestClient(create_app())
+    for image_id in ("a", "b"):
+        _index(client, image_id, sample.donor)
+    real = ForensicsEngine.get_target_shape
+
+    def deleted_meanwhile(self, image_id):
+        self.remove_target(image_id)
+        return real(self, image_id)
+
+    with mock.patch.object(ForensicsEngine, "get_target_shape", deleted_meanwhile):
+        rows = client.get("/targets").json()["targets"]
+    assert [r["image_id"] for r in rows] == ["a", "b"]
+    assert all(r["shape"] == {"height": 96, "width": 96} for r in rows)
+
+
+def test_index_response_lists_evicted_targets(sample, tmp_path, monkeypatch):
+    monkeypatch.setenv("SPLICETRAIL_MAX_TARGETS", "1")
+    client = _persistent_app(monkeypatch, tmp_path)
+
+    def index(image_id):
+        r = client.post(
+            "/index", params={"image_id": image_id}, files={"file": _png(sample.donor)}
+        )
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    assert index("first")["evicted"] == []
+    assert index("second")["evicted"] == ["first"]
+    assert [t["image_id"] for t in client.get("/targets").json()["targets"]] == [
+        "second"
+    ]
+    assert len(os.listdir(tmp_path / "images")) == 1  # its saved image is dropped

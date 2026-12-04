@@ -142,7 +142,7 @@ config = Config(
     noise_sigma=0.03,        # expected noise; raise for heavily compressed images
     max_nfa=0.01,            # stricter significance
     pyramid_enabled=False,   # index targets at full size only (faster)
-    max_targets=100,         # evict least recently indexed targets past this
+    max_targets=100,         # evict least recently indexed targets past this (ids in engine.last_evicted)
 )
 engine = ForensicsEngine(config)
 ```
@@ -336,7 +336,17 @@ result = engine.match(source)
 ```
 
 Patches aren't stored in the bundle. They're re-extracted from `image_path` the
-first time a target is needed, so keep the indexed files where they were.
+first time a target is needed, so keep the indexed files where they were (or
+save with `image_root=` and call `rebase_images` after moving the directory).
+The bundle records each file's SHA-256 when it is indexed. If the file has
+changed since (edited, mirrored, replaced), the target is skipped with a
+warning naming it and listed in the result's `stats["skipped_targets"]`
+(`splicetrail search` and `scan` print a warning, and the JSON report sets
+`all_targets_checked` to false); re-index it. Bundles saved by 0.3.x or
+earlier have no hashes: they still load, and their targets are checked by
+patch count only (logged once per target), so re-index them to get the hash
+check. A changed file is noticed when a search needs that target's pixels,
+which is whenever its indexed patches have candidate matches.
 
 ### REST API
 
@@ -434,6 +444,10 @@ export SPLICETRAIL_PYRAMID_ENABLED=false    # Index targets at full size only
 export SPLICETRAIL_THOROUGH=true            # Also check mirrored, enlarged and rotated copies
 export SPLICETRAIL_MAX_TARGETS=1000         # Evict least recently indexed targets
 ```
+
+Values are checked when the engine starts: a malformed or out-of-range value,
+or `nan`/`inf` for a numeric setting, stops it with an error naming the
+variable. `Config(...)` fields set in Python also reject `nan` and `inf`.
 
 The API server's own settings (`SPLICETRAIL_API_KEY`, `SPLICETRAIL_INDEX_DIR`
 and the limits) are listed under [REST API](#rest-api).
