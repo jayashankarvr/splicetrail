@@ -342,9 +342,11 @@ The bundle records each file's SHA-256 when it is indexed. If the file has
 changed since (edited, mirrored, replaced), the target is skipped with a
 warning naming it and listed in the result's `stats["skipped_targets"]`
 (`splicetrail search` and `scan` print a warning, and the JSON report sets
-`all_targets_checked` to false); re-index it. Bundles saved before 0.4 have no hashes: they still load, and
-their targets are checked by patch count only (logged once per target), so
-re-index them to get the hash check.
+`all_targets_checked` to false); re-index it. Bundles saved by 0.3.x or
+earlier have no hashes: they still load, and their targets are checked by
+patch count only (logged once per target), so re-index them to get the hash
+check. A changed file is noticed when a search needs that target's pixels,
+which is whenever its indexed patches have candidate matches.
 
 ### REST API
 
