@@ -11,21 +11,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/index` responses list the targets evicted to stay under `SPLICETRAIL_MAX_TARGETS` in a new `evicted` field (empty by default), so a capped index no longer drops targets silently. In Python, `ForensicsEngine.last_evicted` holds the ids the last `index_target` call evicted.
 - **Opt-in CORS**: `SPLICETRAIL_CORS_ORIGINS` (comma-separated exact origins) lets browser pages on those origins call the API with `GET`, `POST`, `DELETE` and `HEAD` and the `X-API-Key` and `Content-Type` headers, without credentials. Unset or empty sends no CORS headers, as before. Preflights need no API key; real requests still do. A malformed origin, or `*` together with `SPLICETRAIL_API_KEY`, stops startup.
 
-## [0.3.2] - 2026-12-05
-
-### Fixed
-- **REST API returned 500 on every request on fresh installs.** FastAPI's built-in telemetry calls `opentelemetry-api` in a way that version 1.46.0 rejects (`TypeError: get_logger() takes 1 positional argument`), so a new `pip install "splicetrail[api]"` gave a server that failed even `/health/live`. The `api` and `full` extras now require `opentelemetry-api<1.46`.
-
 ### Changed
 - Searches report which indexed targets they couldn't check and why: `MatchResult.stats["skipped_targets"]` lists `{image_id, reason}` (`file_missing`, `hash_mismatch`, `patch_count_mismatch`, `unreadable`). `/match` adds changed and unreadable targets to `unavailable_targets` (previously only missing files, checked before the search), `splicetrail search` and `scan` print a warning naming them, and the JSON report (schema 2.3) gains `result.skipped_targets` and `result.all_targets_checked`, so "no match" is distinguishable from "not every target was checked".
 - Saved index bundles (`{path}.engine.json`, format version 2) record the SHA-256 of each target's image file. On reload a file whose hash differs is skipped with a warning naming the target and asking to re-index it, instead of being compared against descriptors from the old image. Version 1 bundles still load; their targets fall back to the old patch-count check, logged once per target. Version 2 bundles can't be read by 0.3.x.
-- The PyPI publish workflow authenticates with the `PYPI_API_TOKEN` secret of the `pypi` environment, falling back to trusted publishing when it is absent.
 
 ### Fixed
 - `GET /targets` listed ids and then looked each one up again without the engine lock, so a target deleted in between came back with `"shape": null`. It now reads one snapshot (`ForensicsEngine.targets_snapshot()`), still without waiting for the engine lock.
 - A float image with negative values was accepted by the Python API: float32 with max <= 1 went through unchanged and float64 was divided by its max, leaving negatives outside [0, 1] (an image in [-1, 0] lost a self-copy match). Float or signed-integer images with any value below 0 now raise `InvalidImageError` ("expected values in [0, 1] or [0, 255]"); valid inputs are unchanged.
 - Numeric settings accepted NaN and infinity: comparison-based checks let them through, and `noise_sigma=nan` made every match return nothing without an error. Every numeric `Config` field (and each element of `query_scales` and `pyramid_scales`) must now be finite, and a float environment variable such as `SPLICETRAIL_NOISE_SIGMA=nan` is rejected with the variable's name.
 - A changed target image with the same number of textured patches as the indexed one (for example the same image mirrored) passed the reload check, and its pixels were compared against the old descriptors, so real copies could be missed silently. The content hash above catches it. A target file that can't be decoded is now skipped instead of failing the whole match.
+
+## [0.3.2] - 2026-12-05
+
+### Fixed
+- **REST API returned 500 on every request on fresh installs.** FastAPI's built-in telemetry calls `opentelemetry-api` in a way that version 1.46.0 rejects (`TypeError: get_logger() takes 1 positional argument`), so a new `pip install "splicetrail[api]"` gave a server that failed even `/health/live`. The `api` and `full` extras now require `opentelemetry-api<1.46`.
+
+### Changed
+- The PyPI publish workflow authenticates with the `PYPI_API_TOKEN` secret of the `pypi` environment, falling back to trusted publishing when it is absent.
 
 ## [0.3.1] - 2026-11-15
 
