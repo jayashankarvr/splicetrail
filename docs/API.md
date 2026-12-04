@@ -122,7 +122,9 @@ accepts images up to 50 megapixels (or the pixel cap, if that is higher).
 complete new snapshot of the index into that directory and then switches to
 it atomically, so a crash leaves the last complete save. Indexed images are
 kept there as lossless PNGs, because a reloaded index re-reads patches from
-them. A save rewrites the whole index, so it gets slower as the index grows;
+them; the snapshot records each PNG's SHA-256, and a target whose file no
+longer matches it is skipped with a warning.
+Moving the whole directory keeps the hashes. A save rewrites the whole index, so it gets slower as the index grows;
 files aren't fsynced, so a power cut (unlike a process crash) can lose the
 last save. A saved index keeps the patch size and other index-shaping settings
 it was built with, whatever the server is started with. If the directory

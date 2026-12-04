@@ -11,7 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Opt-in CORS**: `SPLICETRAIL_CORS_ORIGINS` (comma-separated exact origins) lets browser pages on those origins call the API with `GET`, `POST`, `DELETE` and `HEAD` and the `X-API-Key` and `Content-Type` headers, without credentials. Unset or empty sends no CORS headers, as before. Preflights need no API key; real requests still do. A malformed origin, or `*` together with `SPLICETRAIL_API_KEY`, stops startup.
 
 ### Changed
+- Saved index bundles (`{path}.engine.json`, format version 2) record the SHA-256 of each target's image file. On reload a file whose hash differs is skipped with a warning naming the target and asking to re-index it, instead of being compared against descriptors from the old image. Version 1 bundles still load; their targets fall back to the old patch-count check, logged once per target. Version 2 bundles can't be read by 0.3.x.
 - The PyPI publish workflow authenticates with the `PYPI_API_TOKEN` secret of the `pypi` environment, falling back to trusted publishing when it is absent.
+
+### Fixed
+- A changed target image with the same number of textured patches as the indexed one (for example the same image mirrored) passed the reload check, and its pixels were compared against the old descriptors, so real copies could be missed silently. The content hash above catches it. A target file that can't be decoded is now skipped instead of failing the whole match.
 
 ## [0.3.1] - 2026-11-15
 

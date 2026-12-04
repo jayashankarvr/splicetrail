@@ -21,6 +21,8 @@ luminance because JPEG keeps it at full resolution while subsampling color.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import io
 import json
 import os
 import threading
@@ -53,6 +55,7 @@ from splicetrail.extraction.orientation import (
 from splicetrail.extraction.pyramid import ImagePyramid
 from splicetrail.jpeg import quantization_sigma
 from splicetrail.logging_config import get_logger
+from splicetrail.report import sha256_file
 from splicetrail.search.index import ANNIndex
 from splicetrail.verification.affine import AffineVerifier, fit_gain_offset_batch
 from splicetrail.verification.coherence import (
@@ -72,7 +75,9 @@ _MAX_REGIONS = 100
 # Pixel pairs used for one region-level color fit. Plenty for 12 parameters.
 _MAX_FIT_PIXELS = 20000
 _FIT_CHUNK = 20000
-_BUNDLE_VERSION = 1
+# 2: each target row gains the SHA-256 of its image file (null when it had none).
+_BUNDLE_VERSION = 2
+_READABLE_BUNDLE_VERSIONS = (1, 2)
 # Rotation-invariant mode: matches within this angle of a region's rotation agree.
 _ANGLE_TOLERANCE = float(np.radians(15))
 
@@ -454,6 +459,9 @@ class _Target:
     ring_planes: Optional[Tuple[np.ndarray, ...]] = (
         None  # rotation mode: float32 colour planes, made once
     )
+    # SHA-256 of the file at ``path`` when indexed; None for in-memory targets
+    # and for bundles written before hashes were stored.
+    sha256: Optional[str] = None
 
 
 @dataclass
@@ -511,6 +519,8 @@ class ForensicsEngine:
             )
         self._targets: "OrderedDict[str, _Target]" = OrderedDict()
         self._load_lock = threading.Lock()
+        # Legacy targets (no stored hash) already warned about, to warn once each.
+        self._unhashed_warned: set = set()
         # thorough: rotated copies need their own index (ring descriptors), so a
         # second engine in rotation mode searches alongside this one.
         self._rotated: Optional["ForensicsEngine"] = None
@@ -567,6 +577,9 @@ class ForensicsEngine:
         if jpeg_sigma is None:
             jpeg_sigma = (quantization_sigma(image_path) if image_path else None) or 0.0
         target.path, target.jpeg_sigma = image_path, float(jpeg_sigma)
+        # Reloading re-reads pixels from the file and pairs them with these
+        # descriptors, so record what the file was to catch it changing.
+        target.sha256 = sha256_file(image_path) if image_path else None
         self._targets[image_id] = target
         if self._rotated is not None:
             try:
@@ -1430,6 +1443,7 @@ class ForensicsEngine:
                     t.shape[0],
                     t.shape[1],
                     t.jpeg_sigma,
+                    t.sha256,
                 ]
                 for image_id, t in self._targets.items()
             ],
@@ -1454,7 +1468,7 @@ class ForensicsEngine:
                 state = json.load(f)
         except FileNotFoundError as e:
             raise IndexStoreError(f"no engine bundle at {path}.engine.json") from e
-        if state.get("version") != _BUNDLE_VERSION:
+        if state.get("version") not in _READABLE_BUNDLE_VERSIONS:
             raise IndexStoreError(
                 f"unsupported bundle version {state.get('version')!r}"
             )
@@ -1492,12 +1506,15 @@ class ForensicsEngine:
         if "ivf_nprobe" in overrides:
             index.set_nprobe(engine.config.ivf_nprobe)
         for image_id, image_path, h, w, *rest in state["targets"]:
-            # Bundles written before JPEG-aware noise have no jpeg_sigma column.
+            # Bundles written before JPEG-aware noise have no jpeg_sigma column,
+            # and those before version 2 no hash column.
             jpeg_sigma = float(rest[0]) if rest else 0.0
+            sha256 = rest[1] if len(rest) > 1 else None
             engine._targets[image_id] = _Target(
                 shape=(int(h), int(w)),
                 path=image_path,
                 jpeg_sigma=jpeg_sigma,
+                sha256=sha256,
             )
         if engine._rotated is not None:
             if not os.path.exists(f"{path}.rotated.engine.json"):
@@ -1522,24 +1539,60 @@ class ForensicsEngine:
             return self._reload_target(image_id)
 
     def _reload_target(self, image_id: str) -> Optional[_Target]:
+        target, _ = self._reload_or_reason(image_id)
+        return target
+
+    def _reload_or_reason(self, image_id: str) -> Tuple[Optional[_Target], str]:
+        """Reload a target's pixels, or None and why it can't be checked."""
         target = self._targets[image_id]
         if target.levels is not None:
-            return target
-        if not target.path or not os.path.exists(target.path):
+            return target, ""
+        try:
+            if not target.path:
+                raise FileNotFoundError
+            with open(target.path, "rb") as f:
+                data = f.read()
+        except OSError:
             logger.warning(
                 f"Can't verify matches against '{image_id}': image file not available"
             )
-            return None
-        image = self._normalize_image(load_image(target.path))
+            return None, "file_missing"
+        # The bytes that are hashed are the bytes decoded, so the file can't
+        # change in between.
+        if target.sha256 is not None:
+            if hashlib.sha256(data).hexdigest() != target.sha256:
+                logger.warning(
+                    f"Skipping target '{image_id}': its image file {target.path} "
+                    f"changed since it was indexed (content hash differs); re-index it"
+                )
+                return None, "hash_mismatch"
+        elif image_id not in self._unhashed_warned:
+            self._unhashed_warned.add(image_id)
+            logger.warning(
+                f"Target '{image_id}' was indexed before content hashes were stored, so "
+                f"its image file can't be verified by hash, only by patch count; "
+                f"re-index it to protect it"
+            )
+        try:
+            with Image.open(io.BytesIO(data)) as decoded:
+                pixels = np.array(decoded.convert("RGB"))
+            image = self._normalize_image(pixels)
+        except (OSError, ValueError, Image.DecompressionBombError) as e:
+            logger.warning(
+                f"Skipping target '{image_id}': can't decode its image file: {e}"
+            )
+            return None, "unreadable"
         fresh, descriptors = self._describe_target(image)
         if len(descriptors) != self.index.count(image_id):
             logger.warning(
-                f"'{image_id}' changed on disk since it was indexed; skipping it"
+                f"Skipping target '{image_id}': its image changed on disk since it was "
+                f"indexed (patch count differs); re-index it"
             )
-            return None
+            return None, "patch_count_mismatch"
         fresh.path, fresh.jpeg_sigma = target.path, target.jpeg_sigma
+        fresh.sha256 = target.sha256
         self._targets[image_id] = fresh
-        return fresh
+        return fresh, ""
 
     # ------------------------------------------------------------------
 

@@ -336,7 +336,13 @@ result = engine.match(source)
 ```
 
 Patches aren't stored in the bundle. They're re-extracted from `image_path` the
-first time a target is needed, so keep the indexed files where they were.
+first time a target is needed, so keep the indexed files where they were (or
+save with `image_root=` and call `rebase_images` after moving the directory).
+The bundle records each file's SHA-256 when it is indexed. If the file has
+changed since (edited, mirrored, replaced), the target is skipped with a
+warning naming it; re-index it. Bundles saved before 0.4 have no hashes: they still load, and
+their targets are checked by patch count only (logged once per target), so
+re-index them to get the hash check.
 
 ### REST API
 

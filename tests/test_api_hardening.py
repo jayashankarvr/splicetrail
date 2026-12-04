@@ -585,6 +585,28 @@ def test_snapshot_stores_image_names_not_paths(sample, tmp_path, monkeypatch):
     assert os.sep not in targets[0][1]
 
 
+def test_snapshot_keeps_image_hash_across_restart_and_move(
+    sample, tmp_path, monkeypatch
+):
+    import hashlib
+    import json
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    _index(_persistent_app(monkeypatch, a), "t0", sample.donor)
+
+    def rows(root):
+        snap = (root / "CURRENT").read_text()
+        return json.loads((root / snap / "engine.engine.json").read_text())["targets"]
+
+    name = rows(a)[0][1]
+    digest = hashlib.sha256((a / "images" / name).read_bytes()).hexdigest()
+    assert rows(a)[0][5] == digest
+    os.rename(a, b)
+    client = _persistent_app(monkeypatch, b)
+    _index(client, "t1", sample.tampered)  # loads, rebases, saves again
+    assert {r[0]: r[5] for r in rows(b)}["t0"] == digest
+
+
 def test_legacy_absolute_paths_rebase_onto_moved_dir(sample, tmp_path, monkeypatch):
     import json
 
