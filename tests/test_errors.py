@@ -80,6 +80,8 @@ class TestConfigValidation:
     def test_non_finite_scale_rejected(self, name, value):
         with pytest.raises(ValueError, match=f"{name} must be a finite number"):
             Config(**{name: [1.0, value]})
+        with pytest.raises(ValueError, match=f"{name} must be a finite number"):
+            Config(**{name: (1.0, value)})
 
     @pytest.mark.parametrize("raw", ["nan", "inf", "-inf", "NaN", "Infinity"])
     def test_non_finite_env_rejected(self, monkeypatch, raw):

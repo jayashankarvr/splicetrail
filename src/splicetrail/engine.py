@@ -26,6 +26,7 @@ import io
 import json
 import math
 import os
+import struct
 import threading
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -348,7 +349,7 @@ class Config:
         # the minimum-only ones. No field is meant to take either.
         for f in dataclasses.fields(self):
             value = getattr(self, f.name)
-            for item in value if isinstance(value, list) else [value]:
+            for item in value if isinstance(value, (list, tuple)) else [value]:
                 if isinstance(item, (float, np.floating)) and not math.isfinite(item):
                     raise ConfigurationError(
                         f"{f.name} must be a finite number, got {value}"
@@ -553,6 +554,8 @@ class ForensicsEngine:
                     query_scales=[1.0],
                 )
             )
+            # One warning per legacy target, not one per engine.
+            self._rotated._unhashed_warned = self._unhashed_warned
         # Set only on the private engine match_self builds: search the image
         # against itself, ignoring offsets shorter than this.
         self._self_min_offset: Optional[int] = None
@@ -1578,6 +1581,7 @@ class ForensicsEngine:
                 f"{path}.rotated",
                 **{k: v for k, v in overrides.items() if k not in geometry},
             )
+            engine._rotated._unhashed_warned = engine._unhashed_warned
         return engine
 
     def _load_target(
@@ -1631,7 +1635,14 @@ class ForensicsEngine:
             with Image.open(io.BytesIO(data)) as decoded:
                 pixels = np.array(decoded.convert("RGB"))
             image = self._normalize_image(pixels)
-        except (OSError, ValueError, Image.DecompressionBombError) as e:
+        # PIL raises SyntaxError and struct.error for some truncated files too.
+        except (
+            OSError,
+            ValueError,
+            SyntaxError,
+            struct.error,
+            Image.DecompressionBombError,
+        ) as e:
             logger.warning(
                 f"Skipping target '{image_id}': can't decode its image file: {e}"
             )

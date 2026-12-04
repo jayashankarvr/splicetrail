@@ -239,3 +239,29 @@ class TestEviction:
         engine.remove_target("b")
         engine.index_target(splice.donor, "d")  # room again: nothing evicted
         assert engine.last_evicted == []
+
+
+class TestLegacyThorough:
+    def test_legacy_thorough_bundle_loads_and_warns_once(
+        self, splice, tmp_path, caplog
+    ):
+        _indexed_bundle(splice, tmp_path, thorough=True)
+        _make_legacy(tmp_path)
+        _make_legacy(tmp_path, "bundle.rotated")
+        loaded = ForensicsEngine.load(str(tmp_path / "bundle"))
+        assert loaded._rotated._targets["donor"].sha256 is None
+        with caplog.at_level(logging.WARNING, logger="splicetrail.engine"):
+            assert loaded.match(splice.tampered).significant_regions
+        notes = [r for r in caplog.records if "by hash" in r.getMessage()]
+        assert len(notes) == 1
+
+
+class TestResidual:
+    def test_changed_target_without_candidates_is_not_listed(self, splice, tmp_path):
+        # Documented residual: a changed file is noticed only when the search
+        # needs its pixels. A source with nothing like the target never does.
+        image = _indexed_bundle(splice, tmp_path)
+        _mirror_file(splice, image)
+        loaded = ForensicsEngine.load(str(tmp_path / "bundle"))
+        flat = np.full((64, 64, 3), 128, dtype=np.uint8)
+        assert loaded.match(flat).stats["skipped_targets"] == []
