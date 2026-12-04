@@ -1715,9 +1715,27 @@ class ForensicsEngine:
         and its image file is gone: such a target can never produce a match.
         """
         target = self._targets.get(image_id)
-        if target is None or target.levels is not None:
-            return target is not None
-        return target.path is not None and os.path.exists(target.path)
+        return target is not None and _image_available(target)
+
+    def targets_snapshot(self) -> List[Tuple[str, Tuple[int, int], bool]]:
+        """``(image_id, (height, width), image_available)`` for every target, in index order.
+
+        Safe to call without the caller's lock while another thread indexes
+        or removes targets: the one dict copy is atomic under the GIL, and
+        each row is read from the captured target record, never looked up
+        again, so a target removed meanwhile can't yield a half-filled row.
+        """
+        return [
+            (image_id, target.shape, _image_available(target))
+            for image_id, target in list(self._targets.items())
+        ]
+
+
+def _image_available(target: _Target) -> bool:
+    """Pixels in memory, or an image file to reload them from."""
+    if target.levels is not None:
+        return True
+    return target.path is not None and os.path.exists(target.path)
 
 
 def _relative_to(path: Optional[str], root: Optional[str]) -> Optional[str]:

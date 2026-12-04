@@ -1029,16 +1029,16 @@ def create_app(
     @app.get("/targets")
     async def list_targets():
         """List all indexed target images (ids and sizes; never server paths)."""
-        targets = []
-        for image_id in engine.target_ids:
-            shape = engine.get_target_shape(image_id)
-            targets.append(
-                {
-                    "image_id": image_id,
-                    "shape": {"height": shape[0], "width": shape[1]} if shape else None,
-                    "image_available": engine.target_image_available(image_id),
-                }
-            )
+        # No engine lock: a long match would hold this listing for up to
+        # SPLICETRAIL_LOCK_TIMEOUT. The snapshot is consistent on its own.
+        targets = [
+            {
+                "image_id": image_id,
+                "shape": {"height": shape[0], "width": shape[1]},
+                "image_available": available,
+            }
+            for image_id, shape, available in engine.targets_snapshot()
+        ]
         return {"targets": targets, "count": len(targets)}
 
     @app.delete("/targets/{image_id}")

@@ -210,3 +210,16 @@ class TestSkippedTargets:
         assert out.exit_code == 0, out.output
         assert "Warning: 1 indexed target(s) could not be checked" in out.output
         assert "donor (hash_mismatch)" in out.output
+
+
+class TestTargetsSnapshot:
+    def test_snapshot_reads_captured_targets(self, splice, tmp_path):
+        engine = ForensicsEngine()
+        engine.index_target(splice.donor, "mem")
+        engine.index_target(
+            splice.donor, "gone", image_path=str(tmp_path / "missing.png")
+        )
+        engine._targets["gone"].levels = None  # as if loaded from a bundle
+        snapshot = engine.targets_snapshot()
+        engine.remove_target("mem")  # later changes don't affect it
+        assert snapshot == [("mem", (96, 96), True), ("gone", (96, 96), False)]

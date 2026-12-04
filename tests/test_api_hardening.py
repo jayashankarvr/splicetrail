@@ -848,3 +848,21 @@ def test_cors_malformed_origin_fails_at_startup(monkeypatch, bad):
     monkeypatch.setenv("SPLICETRAIL_CORS_ORIGINS", f"{ORIGIN},{bad}")
     with pytest.raises(ValueError, match="Bad origin"):
         create_app()
+
+
+def test_targets_listing_is_consistent_with_concurrent_delete(sample):
+    # /targets doesn't take the engine lock. Force the race deterministically:
+    # the target disappears between being listed and being looked up.
+    client = TestClient(create_app())
+    for image_id in ("a", "b"):
+        _index(client, image_id, sample.donor)
+    real = ForensicsEngine.get_target_shape
+
+    def deleted_meanwhile(self, image_id):
+        self.remove_target(image_id)
+        return real(self, image_id)
+
+    with mock.patch.object(ForensicsEngine, "get_target_shape", deleted_meanwhile):
+        rows = client.get("/targets").json()["targets"]
+    assert [r["image_id"] for r in rows] == ["a", "b"]
+    assert all(r["shape"] == {"height": 96, "width": 96} for r in rows)
