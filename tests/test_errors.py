@@ -35,6 +35,58 @@ class TestConfigValidation:
         with pytest.raises(ValueError, match="max_nfa"):
             Config(max_nfa=0)
 
+    # Every numeric field. NaN passes any comparison-based range check, and
+    # infinity passes minimum-only ones.
+    NUMERIC_FIELDS = [
+        "patch_size",
+        "stride",
+        "entropy_threshold",
+        "k_neighbors",
+        "distance_threshold",
+        "min_probability",
+        "noise_sigma",
+        "smoothing_sigma",
+        "coherence_offset_tolerance",
+        "coherence_min_cluster",
+        "max_nfa",
+        "ivf_nprobe",
+        "ivf_train_size",
+        "pyramid_min_size",
+        "max_targets",
+    ]
+
+    def test_numeric_fields_list_is_complete(self):
+        import dataclasses
+
+        numeric = {
+            f.name
+            for f in dataclasses.fields(Config)
+            if isinstance(getattr(Config(), f.name), (int, float))
+            and not isinstance(getattr(Config(), f.name), bool)
+        } | {
+            "entropy_threshold",
+            "max_targets",
+        }  # None by default
+        assert numeric == set(self.NUMERIC_FIELDS)
+
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+    @pytest.mark.parametrize("name", NUMERIC_FIELDS)
+    def test_non_finite_rejected(self, name, value):
+        with pytest.raises(ValueError, match=f"{name} must be a finite number"):
+            Config(**{name: value})
+
+    @pytest.mark.parametrize("name", ["query_scales", "pyramid_scales"])
+    @pytest.mark.parametrize("value", [float("nan"), float("inf")])
+    def test_non_finite_scale_rejected(self, name, value):
+        with pytest.raises(ValueError, match=f"{name} must be a finite number"):
+            Config(**{name: [1.0, value]})
+
+    @pytest.mark.parametrize("raw", ["nan", "inf", "-inf", "NaN", "Infinity"])
+    def test_non_finite_env_rejected(self, monkeypatch, raw):
+        monkeypatch.setenv("SPLICETRAIL_NOISE_SIGMA", raw)
+        with pytest.raises(ValueError, match="SPLICETRAIL_NOISE_SIGMA.*finite"):
+            Config()
+
     def test_env_override(self, monkeypatch):
         monkeypatch.setenv("SPLICETRAIL_PATCH_SIZE", "6")
         monkeypatch.setenv("SPLICETRAIL_ENTROPY_THRESHOLD", "1.5")

@@ -443,6 +443,10 @@ export SPLICETRAIL_THOROUGH=true            # Also check mirrored, enlarged and 
 export SPLICETRAIL_MAX_TARGETS=1000         # Evict least recently indexed targets
 ```
 
+Values are checked when the engine starts: a malformed or out-of-range value,
+or `nan`/`inf` for a numeric setting, stops it with an error naming the
+variable. The same holds for `Config(...)` fields set in Python.
+
 The API server's own settings (`SPLICETRAIL_API_KEY`, `SPLICETRAIL_INDEX_DIR`
 and the limits) are listed under [REST API](#rest-api).
 

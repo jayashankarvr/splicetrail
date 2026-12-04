@@ -24,6 +24,7 @@ import dataclasses
 import hashlib
 import io
 import json
+import math
 import os
 import threading
 from collections import OrderedDict
@@ -161,6 +162,12 @@ def _env_float(
             f"Expected number, got: {type(val_str).__name__}. "
             f"Example: {key}={default}"
         ) from e
+
+    # float() accepts "nan" and "inf", which slip past the range checks below.
+    if not math.isfinite(val):
+        raise ConfigurationError(
+            f"Value for {key}='{val_str}' must be a finite number. Example: {key}={default}"
+        )
 
     if min_val is not None and val < min_val:
         raise ConfigurationError(
@@ -337,6 +344,15 @@ class Config:
     )
 
     def __post_init__(self):
+        # First, because NaN passes every comparison below and infinity passes
+        # the minimum-only ones. No field is meant to take either.
+        for f in dataclasses.fields(self):
+            value = getattr(self, f.name)
+            for item in value if isinstance(value, list) else [value]:
+                if isinstance(item, (float, np.floating)) and not math.isfinite(item):
+                    raise ConfigurationError(
+                        f"{f.name} must be a finite number, got {value}"
+                    )
         if not (3 <= self.patch_size <= 16):
             raise ConfigurationError(
                 f"patch_size must be between 3 and 16, got {self.patch_size}"

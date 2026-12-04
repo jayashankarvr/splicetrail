@@ -113,7 +113,9 @@ Read from the environment when the server starts:
 | `SPLICETRAIL_CORS_ORIGINS` | unset (no CORS headers) | Comma-separated origins whose browser pages may call the API, e.g. `https://app.example.com,http://localhost:3000`; see [CORS](#cors) |
 
 The engine settings (`SPLICETRAIL_PATCH_SIZE`, `SPLICETRAIL_THOROUGH` and the
-others) are listed in the README under Environment Variables.
+others) are listed in the README under Environment Variables. A numeric setting
+that is malformed, out of range, `nan` or `inf` stops the server at startup
+with an error naming the variable.
 
 **Limits that aren't configurable:** uploads are capped at 50 MB, and `/hash`
 accepts images up to 50 megapixels (or the pixel cap, if that is higher).

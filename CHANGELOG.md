@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The PyPI publish workflow authenticates with the `PYPI_API_TOKEN` secret of the `pypi` environment, falling back to trusted publishing when it is absent.
 
 ### Fixed
+- Numeric settings accepted NaN and infinity: comparison-based checks let them through, and `noise_sigma=nan` made every match return nothing without an error. Every numeric `Config` field (and each element of `query_scales` and `pyramid_scales`) must now be finite, and a float environment variable such as `SPLICETRAIL_NOISE_SIGMA=nan` is rejected with the variable's name.
 - A changed target image with the same number of textured patches as the indexed one (for example the same image mirrored) passed the reload check, and its pixels were compared against the old descriptors, so real copies could be missed silently. The content hash above catches it. A target file that can't be decoded is now skipped instead of failing the whole match.
 
 ## [0.3.1] - 2026-11-15
