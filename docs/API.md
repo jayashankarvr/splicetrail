@@ -332,6 +332,7 @@ Index a target image for later matching.
 - Max image pixels: `SPLICETRAIL_MAX_IMAGE_PIXELS` (default 500,000)
 - `image_id` max length: 255 characters
 - Past `SPLICETRAIL_MAX_TARGETS` targets (default 1000), the oldest is evicted
+  and its id returned in `evicted`
 
 **Example:**
 ```bash
@@ -345,9 +346,14 @@ curl -X POST "http://localhost:8000/index?image_id=suspect_photo_001" \
   "success": true,
   "image_id": "suspect_photo_001",
   "patches_indexed": 456789,
-  "message": "Indexed 456789 patches from target.jpg"
+  "message": "Indexed 456789 patches from target.jpg",
+  "evicted": []
 }
 ```
+
+- `evicted`: ids of targets removed by this request to stay under
+  `SPLICETRAIL_MAX_TARGETS`, oldest first (empty when nothing was evicted).
+  With `SPLICETRAIL_INDEX_DIR` their saved images are deleted too
 
 **Status Codes:**
 - `200 OK`: Image indexed successfully
@@ -901,8 +907,8 @@ export SPLICETRAIL_MAX_TARGETS=100
 ```
 
 When the limit is reached, the least recently indexed targets are evicted and
-their descriptors removed from the index. The API uses 1000 when the variable
-isn't set.
+their descriptors removed from the index; the `/index` response that caused it
+lists them in `evicted`. The API uses 1000 when the variable isn't set.
 
 ---
 

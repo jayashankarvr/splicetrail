@@ -866,3 +866,22 @@ def test_targets_listing_is_consistent_with_concurrent_delete(sample):
         rows = client.get("/targets").json()["targets"]
     assert [r["image_id"] for r in rows] == ["a", "b"]
     assert all(r["shape"] == {"height": 96, "width": 96} for r in rows)
+
+
+def test_index_response_lists_evicted_targets(sample, tmp_path, monkeypatch):
+    monkeypatch.setenv("SPLICETRAIL_MAX_TARGETS", "1")
+    client = _persistent_app(monkeypatch, tmp_path)
+
+    def index(image_id):
+        r = client.post(
+            "/index", params={"image_id": image_id}, files={"file": _png(sample.donor)}
+        )
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    assert index("first")["evicted"] == []
+    assert index("second")["evicted"] == ["first"]
+    assert [t["image_id"] for t in client.get("/targets").json()["targets"]] == [
+        "second"
+    ]
+    assert len(os.listdir(tmp_path / "images")) == 1  # its saved image is dropped

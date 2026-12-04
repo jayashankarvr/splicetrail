@@ -223,3 +223,19 @@ class TestTargetsSnapshot:
         snapshot = engine.targets_snapshot()
         engine.remove_target("mem")  # later changes don't affect it
         assert snapshot == [("mem", (96, 96), True), ("gone", (96, 96), False)]
+
+
+class TestEviction:
+    def test_index_target_records_evicted_ids(self, splice):
+        from splicetrail import Config
+
+        engine = ForensicsEngine(Config(max_targets=2))
+        for image_id in ("a", "b"):
+            engine.index_target(splice.donor, image_id)
+            assert engine.last_evicted == []
+        engine.index_target(splice.donor, "c")
+        assert engine.last_evicted == ["a"]
+        assert engine.target_ids == ["b", "c"]
+        engine.remove_target("b")
+        engine.index_target(splice.donor, "d")  # room again: nothing evicted
+        assert engine.last_evicted == []

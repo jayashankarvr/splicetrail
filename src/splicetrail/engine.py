@@ -534,6 +534,8 @@ class ForensicsEngine:
                 min_size=self.config.pyramid_min_size,
             )
         self._targets: "OrderedDict[str, _Target]" = OrderedDict()
+        # Ids the last index_target call evicted to stay under max_targets.
+        self.last_evicted: List[str] = []
         self._load_lock = threading.Lock()
         # Legacy targets (no stored hash) already warned about, to warn once each.
         self._unhashed_warned: set = set()
@@ -582,13 +584,17 @@ class ForensicsEngine:
 
         Raises:
             TargetExistsError: if ``image_id`` is already indexed
+
+        Targets evicted to stay under ``max_targets`` are listed in
+        ``last_evicted`` afterwards.
         """
+        self.last_evicted = []
         if image_id in self._targets:
             raise TargetExistsError(f"Target '{image_id}' is already indexed")
         image = self._normalize_image(image)
         target, descriptors = self._describe_target(image)
         # Evict only once the new target is ready, so a failure above costs nothing.
-        self._evict_lru_if_needed()
+        self.last_evicted = self._evict_lru_if_needed()
         self.index.add(image_id, descriptors)
         if jpeg_sigma is None:
             jpeg_sigma = (quantization_sigma(image_path) if image_path else None) or 0.0
@@ -684,15 +690,19 @@ class ForensicsEngine:
         descriptors, keep = self.descriptor.compute_batch(patches)
         return patches[keep], coords[keep], descriptors[keep]
 
-    def _evict_lru_if_needed(self) -> None:
+    def _evict_lru_if_needed(self) -> List[str]:
+        """Evict the oldest targets until there is room for one more; returns their ids."""
+        evicted: List[str] = []
         if self.config.max_targets is None:
-            return
+            return evicted
         while len(self._targets) >= self.config.max_targets:
             oldest_id = next(iter(self._targets))
             logger.warning(
                 f"Max targets ({self.config.max_targets}) reached. Evicting oldest target: {oldest_id}"
             )
             self.remove_target(oldest_id)
+            evicted.append(oldest_id)
+        return evicted
 
     def remove_target(self, image_id: str) -> bool:
         """Remove a target and its descriptors. Returns False if it wasn't indexed."""

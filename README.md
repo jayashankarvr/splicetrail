@@ -142,7 +142,7 @@ config = Config(
     noise_sigma=0.03,        # expected noise; raise for heavily compressed images
     max_nfa=0.01,            # stricter significance
     pyramid_enabled=False,   # index targets at full size only (faster)
-    max_targets=100,         # evict least recently indexed targets past this
+    max_targets=100,         # evict least recently indexed targets past this (ids in engine.last_evicted)
 )
 engine = ForensicsEngine(config)
 ```

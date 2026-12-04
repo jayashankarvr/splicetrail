@@ -115,6 +115,8 @@ class IndexResponse(BaseModel):
     image_id: str
     patches_indexed: int
     message: str
+    # Targets removed to stay under SPLICETRAIL_MAX_TARGETS, oldest first.
+    evicted: List[str] = []
 
 
 async def read_upload(file: "UploadFile", limit: Optional[int] = None) -> bytes:
@@ -597,7 +599,8 @@ def create_app(
                 # Keep memory in step with disk so a retry with this id works.
                 engine.remove_target(image_id)
                 raise
-        return count
+        # Read under the lock, before another request can index.
+        return count, list(engine.last_evicted)
 
     def remove_and_save(image_id):
         removed = engine.remove_target(image_id)
@@ -764,7 +767,9 @@ def create_app(
             image_id = f"img_{uuid.uuid4().hex[:12]}"
 
         try:
-            count = await run_locked(index_and_save, image_array, image_id, jpeg_sigma)
+            count, evicted = await run_locked(
+                index_and_save, image_array, image_id, jpeg_sigma
+            )
         except TargetExistsError:
             raise HTTPException(
                 status_code=409,
@@ -776,6 +781,7 @@ def create_app(
             image_id=image_id,
             patches_indexed=count,
             message=f"Indexed {count} patches from {file.filename}",
+            evicted=evicted,
         )
 
     @app.post("/match", response_model=MatchResponse)
