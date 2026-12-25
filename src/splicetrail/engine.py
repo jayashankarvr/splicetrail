@@ -1127,7 +1127,10 @@ class ForensicsEngine:
             and not _turns_onto_itself(r)
         ]
         # After the filter: a symmetric object isn't evidence of a copy.
-        _accept_further_copies(result.coherent_regions)
+        _accept_further_copies(
+            result.coherent_regions,
+            slack=2 * self.config.coherence_offset_tolerance + 3,
+        )
         result.coherent_regions.sort(key=lambda r: (r.log10_nfa, -len(r.matches)))
         result.stats.update(
             coherent_regions=len(result.coherent_regions),
@@ -1502,13 +1505,11 @@ class ForensicsEngine:
                 # A chance match must also agree on the angle.
                 p *= _ANGLE_TOLERANCE / np.pi
             if self._self_min_offset is not None:
-                region.log10_p_unopposed = log10_nfa(k / overlap, n / overlap, p, 1.0)
-                p = max(
-                    p,
-                    self._competing_offset_rate(
-                        candidates, np.nonzero(in_box)[0], offset, image_id
-                    ),
+                region.support = (k / overlap, n / overlap, p)
+                region.rivals = self._competing_offsets(
+                    candidates, np.nonzero(in_box)[0], offset, image_id
                 )
+                p = max(p, float(region.rivals[:, 2].max(initial=0.0)))
             region.log10_nfa = log10_nfa(k / overlap, n / overlap, p, n_tests)
             region.max_log10_nfa = max_log10_nfa
             region.n_tests = n_tests
@@ -1517,42 +1518,42 @@ class ForensicsEngine:
         regions.sort(key=lambda r: (r.log10_nfa, -len(r.matches)))
         return regions
 
-    def _competing_offset_rate(
+    def _competing_offsets(
         self, candidates, box: np.ndarray, offset, image_id: str
-    ) -> float:
-        """Share of the region's patches that also agree on the best *other* offset.
+    ) -> np.ndarray:
+        """Other offsets the region's patches agree on, as rows of (dx, dy, share of patches).
 
         Within one image, texture repeats: brick, lattices, grass match
         themselves at several offsets, and a region test using the image-wide
         chance rate calls that a copy. A copy-move gives one dominant offset.
         So the chance rate for a region is at least the support its own patches
-        give some competing offset (outside a small neighbourhood of its own),
+        give the best competing offset (outside a small neighbourhood of its own),
         a region-level version of Lowe's ratio test. Only used for self-matching:
         it cut false regions on real photos ~100x there, while for two-image
         searches it cost recall and bought nothing.
         """
+        none = np.zeros((0, 3))
         if len(box) == 0:
-            return 0.0
+            return none
         tol = self.config.coherence_offset_tolerance
         offsets = candidates.offsets
         rows = np.nonzero(
             np.isin(candidates.src_idx, box) & (candidates.image_ids == image_id)
         )[0]
         if len(rows) == 0:
-            return 0.0
+            return none
         far = rows[np.abs(offsets[rows] - np.array(offset)).max(axis=1) > tol + 3]
         if len(far) == 0:
-            return 0.0
+            return none
         cell = 2 * tol + 1
-        keys = (offsets[far, 0] // cell) * 1_000_003 + (offsets[far, 1] // cell)
+        cells, which = np.unique(offsets[far] // cell, axis=0, return_inverse=True)
         # Count each source patch once per offset cell.
-        pairs = np.unique(
-            keys * (int(candidates.src_idx.max()) + 1) + candidates.src_idx[far]
+        n_src = int(candidates.src_idx.max()) + 1
+        pairs = np.unique(which.ravel() * n_src + candidates.src_idx[far])
+        support = np.bincount(pairs // n_src, minlength=len(cells))
+        return np.column_stack(
+            [cells * cell + tol, np.minimum(1.0, support / len(box))]
         )
-        _, support = np.unique(
-            pairs // (int(candidates.src_idx.max()) + 1), return_counts=True
-        )
-        return min(1.0, float(np.max(support)) / len(box))
 
     def _fit_region_transform(
         self, src: np.ndarray, tgt: np.ndarray, usable: np.ndarray
@@ -1962,38 +1963,52 @@ def _box_iou(a, b) -> float:
     return float(inter / (aw * ah + bw * bh - inter))
 
 
-def _accept_further_copies(regions: List[CoherentRegion], overlap: float = 0.5) -> None:
-    """Score the other copies of something already found to be copied.
+def _accept_further_copies(
+    regions: List[CoherentRegion], slack: float, overlap: float = 0.5
+) -> None:
+    """Score regions again without the competition from copies already found.
 
-    With three copies or more, each pair competes with the pairs to the other
-    copies, and the ratio test takes that for repeating texture. The pair that
-    faces no competition gets through; from there, a region sharing one of an
-    accepted region's two boxes is a further copy of the same content, so it's
-    scored without the test. An image where nothing passed the ratio test is
-    left as it was.
+    With copies A, B and C, the pairs A-B and A-C compete, and the ratio test
+    takes that for repeating texture. Only B-C faces no competition. Once B-C is
+    accepted, A-B and A-C are one finding seen twice, so neither counts against
+    the other any more. An offset that leads anywhere else still does, which
+    keeps real texture out. Repeats until nothing new is accepted.
     """
-
-    def unopposed(r: CoherentRegion) -> float:
-        assert r.log10_p_unopposed is not None and r.n_tests
-        return r.log10_p_unopposed + float(np.log10(r.n_tests))
-
     accepted = [r for r in regions if r.significant]
-    waiting = [
-        r for r in regions if not r.significant and unopposed(r) < r.max_log10_nfa
-    ]
-    while accepted and waiting:
-        boxes = [b for r in accepted for b in (r.source_bbox, r.target_bbox)]
-        accepted = [
-            r
-            for r in waiting
-            if any(
-                _box_iou(end, box) > overlap
-                for end in (r.source_bbox, r.target_bbox)
-                for box in boxes
-            )
+    waiting = [r for r in regions if not r.significant and r.support and r.n_tests]
+    while waiting:
+        # Known copies as (box, shift to the other copy), both ways round.
+        copies = [
+            (box, sign * np.asarray(r.offset, dtype=float))
+            for r in accepted
+            if not r.mirrored
+            for box, sign in ((r.source_bbox, 1), (r.target_bbox, -1))
         ]
-        for r in accepted:
-            r.log10_nfa = unopposed(r)
+        added = []
+        for r in waiting:
+            assert r.support and r.n_tests and r.rivals is not None
+            offset = np.asarray(r.offset, dtype=float)
+            known = [
+                offset + d
+                for box, d in copies
+                if _box_iou(box, r.target_bbox) > overlap
+            ]
+            if not r.mirrored:
+                known += [
+                    d for box, d in copies if _box_iou(box, r.source_bbox) > overlap
+                ]
+            if not known:
+                continue
+            distance = np.abs(r.rivals[:, None, :2] - np.array(known)).max(axis=2)
+            rate = r.rivals[distance.min(axis=1) > slack, 2].max(initial=0.0)
+            k, n, p = r.support
+            score = log10_nfa(k, n, max(p, float(rate)), r.n_tests)
+            if score < r.max_log10_nfa:
+                r.log10_nfa = score
+                added.append(r)
+        if not added:
+            return
+        accepted += added
         waiting = [r for r in waiting if not r.significant]
 
 

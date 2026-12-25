@@ -7,9 +7,10 @@ import pytest
 from PIL import Image
 from scipy import ndimage
 
+from splicetrail.engine import _accept_further_copies
 from splicetrail import Config, ForensicsEngine
 from splicetrail.aggregation.heatmap import Match
-from splicetrail.verification.coherence import find_rigid_regions
+from splicetrail.verification.coherence import CoherentRegion, find_rigid_regions
 
 
 def _texture(seed, size, smooth=1.0):
@@ -199,3 +200,40 @@ class TestSaturatedChannels:
             engine = ForensicsEngine()
             engine.index_target(a, "a")
             assert not _found(engine.match(b, return_heatmap=False))
+
+
+def _pair(source, target, rivals, found=False):
+    """A copy-move region between two 60 px boxes; ``rivals`` are (dx, dy, rate)."""
+    offset = (target[0] - source[0], target[1] - source[1])
+    region = CoherentRegion(
+        offset, [], (*source, 60, 60), (*target, 60, 60), 1.0, log10_nfa=5.0
+    )
+    region.support, region.n_tests = (40.0, 50.0, 1e-4), 1000.0
+    region.rivals = np.array(rivals, dtype=float).reshape(-1, 3)
+    if found:
+        region.log10_nfa = -50.0
+    return region
+
+
+def test_copies_found_already_dont_compete():
+    a, b, c = (0, 0), (200, 0), (0, 200)
+    regions = [
+        _pair(b, c, [], found=True),
+        _pair(a, b, [(0, 200, 0.9)]),
+        _pair(a, c, [(200, 0, 0.9)]),
+    ]
+    _accept_further_copies(regions, slack=7)
+    assert all(r.significant for r in regions)
+
+
+def test_texture_around_a_copy_isnt_let_in_with_it():
+    # The copied area is itself repeating texture, so its patches also agree on
+    # offsets that lead to no known copy. Touching a real copy proves nothing.
+    a, b, texture = (0, 0), (200, 0), (90, 0)
+    regions = [
+        _pair(a, b, [], found=True),
+        _pair(a, texture, [(200, 0, 0.9), (0, 90, 0.9)]),
+        _pair(texture, b, [(-90, 90, 0.9)]),
+    ]
+    _accept_further_copies(regions, slack=7)
+    assert [r.significant for r in regions] == [True, False, False]

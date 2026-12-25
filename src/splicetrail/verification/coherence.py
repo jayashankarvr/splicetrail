@@ -37,8 +37,11 @@ class CoherentRegion:
     # Region hypotheses tried in the search that produced this region; NFA is
     # n_tests times the region's own p-value (used for FDR across searches).
     n_tests: Optional[float] = None
-    # Copy-move only: log10_p before the repeated-texture test raised it.
-    log10_p_unopposed: Optional[float] = None
+    # Copy-move only, for scoring again once other copies are known: the k, n and
+    # p of the region test before the repeated-texture test raised p, and the
+    # offsets that test held against the region as rows of (dx, dy, rate).
+    support: Optional[Tuple[float, float, float]] = None
+    rivals: Optional[np.ndarray] = None
 
     @property
     def log10_p(self) -> Optional[float]:
