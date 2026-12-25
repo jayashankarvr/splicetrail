@@ -1,0 +1,93 @@
+"""Reading image files into 8-bit RGB, the same way everywhere."""
+
+from __future__ import annotations
+
+from fnmatch import fnmatchcase
+from pathlib import Path
+from typing import List, Optional, Union
+
+import numpy as np
+from PIL import Image
+
+# What a folder scan picks up; the REST API accepts the same formats.
+IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp")
+
+
+def to_uint8(image: np.ndarray) -> np.ndarray:
+    """Convert to uint8 without changing the picture's brightness scale.
+
+    PDQ's quality score is absolute, so stretching a dark frame to full range
+    would let it past the quality gate. Floats are read as 0..1 when nothing
+    exceeds 1, else as 0..255; uint16 as 0..65535; other integers and bool
+    as 0..255. Anything outside those ranges is refused rather than guessed.
+    """
+    if image.dtype == bool:
+        return image.astype(np.uint8) * 255
+    if image.dtype == np.uint16:
+        return ((image.astype(np.uint32) + 128) // 257).astype(np.uint8)
+    if np.issubdtype(image.dtype, np.integer):
+        if image.size and (image.min() < 0 or image.max() > 255):
+            raise ValueError(
+                "integer pixels must be within 0..255 (or use uint8/uint16)"
+            )
+        return image.astype(np.uint8)
+    if not np.issubdtype(image.dtype, np.floating):
+        raise ValueError(f"unsupported pixel type {image.dtype}")
+    if image.size and not np.isfinite(image).all():
+        raise ValueError("pixel values must be finite")
+    low, top = (image.min(), image.max()) if image.size else (0.0, 0.0)
+    if low < 0 or top > 255:
+        raise ValueError("float pixels must be within 0..1 or 0..255")
+    scale = np.float32(255.0 if top <= 1.0 else 1.0)
+    return np.asarray(
+        np.rint(image.astype(np.float32, copy=False) * scale).astype(np.uint8)
+    )
+
+
+def as_rgb(image: Image.Image) -> np.ndarray:
+    """(H, W, 3) uint8 pixels of an opened image.
+
+    Pillow's own conversion clips 16-bit and float greyscale at 255, which
+    turns an ordinary 16-bit scan white, so those are scaled here instead.
+    """
+    if image.mode.startswith("I") or image.mode == "F":
+        grey = np.asarray(image)
+        if image.mode.startswith("I;16"):
+            grey = grey.astype(np.uint16)  # drops a big-endian byte order
+        elif image.mode == "I" and grey.size and grey.max() > 255:
+            # Older Pillow versions open 16-bit PNGs in this 32-bit mode.
+            if grey.min() < 0 or grey.max() > 65535:
+                raise ValueError("32-bit integer images aren't supported")
+            grey = grey.astype(np.uint16)
+        return np.repeat(to_uint8(grey)[..., None], 3, axis=2)
+    return np.array(image.convert("RGB"))
+
+
+def load_image(path: str) -> np.ndarray:
+    """Load an image file as an RGB uint8 array."""
+    with Image.open(path) as image:
+        return as_rgb(image)
+
+
+def find_images(
+    directory: Union[str, Path], pattern: Optional[str] = None
+) -> List[Path]:
+    """Image files in ``directory``, sorted; upper and lower case are the same.
+
+    ``pattern`` is a comma-separated list of globs (``*.jpg,scans/*.tif``).
+    Without one, every file with a suffix in ``IMAGE_SUFFIXES`` counts.
+    """
+    root = Path(directory)
+    if pattern is None:
+        return sorted(
+            p
+            for p in root.iterdir()
+            if p.suffix.lower() in IMAGE_SUFFIXES and p.is_file()
+        )
+    found = set()
+    for glob in filter(None, (g.strip() for g in pattern.split(","))):
+        folder, _, name = glob.rpartition("/")
+        for p in root.glob(f"{folder}/*" if folder else "*"):
+            if fnmatchcase(p.name.lower(), name.lower()) and p.is_file():
+                found.add(p)
+    return sorted(found)

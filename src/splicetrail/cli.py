@@ -2,8 +2,7 @@
 
 import os
 import sys
-from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 import numpy as np
 from PIL import Image
 
@@ -16,8 +15,9 @@ except ImportError:
     CLICK_AVAILABLE = False
 
 from splicetrail import __version__
-from splicetrail.engine import ForensicsEngine, Config, load_image
+from splicetrail.engine import ForensicsEngine, Config
 from splicetrail.exceptions import ConfigurationError
+from splicetrail.images import find_images, load_image
 from splicetrail.jpeg import quantization_sigma
 
 
@@ -96,6 +96,26 @@ def safe_load_image(path: str) -> np.ndarray:
             "Minimum size is 3x3 pixels."
         )
     return img
+
+
+def refuse_overwriting(inputs, outputs) -> None:
+    """Stop before any work if an output path is one of the input images."""
+    for out in filter(None, outputs):
+        for path in inputs:
+            if os.path.exists(out) and os.path.samefile(out, path):
+                raise click.ClickException(
+                    f"Output {out} is the input image {path}; choose another path"
+                )
+
+
+def exit_with_failures(failed: Dict[str, str], total: int) -> None:
+    """After a batch: list the images that couldn't be checked and exit 1, if any."""
+    if not failed:
+        return
+    click.echo(f"\n{len(failed)} of {total} image(s) could not be checked:", err=True)
+    for path, reason in failed.items():
+        click.echo(f"  {path}: {reason}", err=True)
+    sys.exit(1)
 
 
 def warn_skipped(skipped) -> None:
@@ -179,6 +199,7 @@ def match(
 ):
     """Match SOURCE image against TARGET image."""
     validate_params(threshold, patch_size, entropy)
+    refuse_overwriting([source, target], [output, json_output, html_output])
     config = build_config(threshold, patch_size, entropy, thorough)
 
     if verbose:
@@ -243,7 +264,13 @@ def match(
 @click.option(
     "-o", "--output", default="index.splicetrail", help="Output index path prefix"
 )
-@click.option("-p", "--pattern", default="*.jpg,*.png", help="File patterns to index")
+@click.option(
+    "-p",
+    "--pattern",
+    default=None,
+    help="File patterns to include, e.g. '*.jpg,*.png' (default: every JPEG, PNG, BMP, TIFF "
+    "and WebP file)",
+)
 @click.option(
     "--patch-size",
     type=int,
@@ -256,21 +283,14 @@ def match(
     help=THOROUGH_HELP + " (decided when indexing; search and scan follow the index)",
 )
 def index(
-    directory: str, output: str, pattern: str, patch_size: Optional[int], thorough: bool
+    directory: str,
+    output: str,
+    pattern: Optional[str],
+    patch_size: Optional[int],
+    thorough: bool,
 ):
     """Index all images in DIRECTORY for later searching."""
-    dir_path = Path(directory)
-    patterns = [p.strip() for p in pattern.split(",")]
-
-    image_files: List[Path] = []
-    for p in patterns:
-        image_files.extend(dir_path.glob(p))
-        image_files.extend(dir_path.glob(p.upper()))
-
-    # De-duplicate: on case-insensitive filesystems the lowercase and uppercase
-    # globs return the same files, which would otherwise index each image twice.
-    image_files = sorted(set(image_files))
-
+    image_files = find_images(directory, pattern)
     if not image_files:
         click.echo("No images found.")
         return
@@ -366,10 +386,16 @@ def scan(index_file: str, sources, fdr: float):
         raise click.ClickException(f"Failed to load index: {e}")
 
     results = {}
+    failed: Dict[str, str] = {}
     with click.progressbar(sources, label="Searching") as progress:
         for path in progress:
+            try:
+                image = safe_load_image(path)
+            except click.ClickException as e:
+                failed[path] = e.message
+                continue
             results[path] = engine.match(
-                safe_load_image(path),
+                image,
                 return_heatmap=False,
                 jpeg_sigma=quantization_sigma(path) or 0.0,
             )
@@ -377,7 +403,7 @@ def scan(index_file: str, sources, fdr: float):
     selected = fdr_select(list(results.values()), q=fdr)
     owner = {id(r): path for path, res in results.items() for r in res.coherent_regions}
     click.echo(
-        f"\n{len(selected)} region(s) at FDR {fdr} across {len(sources)} image(s):"
+        f"\n{len(selected)} region(s) at FDR {fdr} across {len(results)} image(s):"
     )
     for region in selected:
         x, y, w, h = region.source_bbox
@@ -391,11 +417,18 @@ def scan(index_file: str, sources, fdr: float):
         for s in res.stats.get("skipped_targets", [])
     }
     warn_skipped(list(skipped.values()))
+    exit_with_failures(failed, len(sources))
 
 
 @cli.command()
 @click.argument("directory", type=click.Path(exists=True, file_okay=False))
-@click.option("-p", "--pattern", default="*.jpg,*.png", help="File patterns to include")
+@click.option(
+    "-p",
+    "--pattern",
+    default=None,
+    help="File patterns to include, e.g. '*.jpg,*.png' (default: every JPEG, PNG, BMP, TIFF "
+    "and WebP file)",
+)
 @click.option(
     "--fdr",
     default=0.05,
@@ -416,7 +449,7 @@ def scan(index_file: str, sources, fdr: float):
 @click.option("--thorough", is_flag=True, help=THOROUGH_HELP)
 def provenance(
     directory: str,
-    pattern: str,
+    pattern: Optional[str],
     fdr: float,
     copy_moves: bool,
     json_output,
@@ -431,23 +464,27 @@ def provenance(
 
     from splicetrail.provenance import build_provenance, to_dict, to_dot
 
-    paths = sorted(
-        {p for pat in pattern.split(",") for p in Path(directory).glob(pat.strip())}
-    )
+    paths = find_images(directory, pattern)
+    refuse_overwriting(paths, [json_output, dot_output])
     if len(paths) < 2 and not copy_moves:
         raise click.ClickException("Need at least two images (or --copy-moves).")
     engine = ForensicsEngine(build_config(None, None, None, thorough))
     images = {}
+    failed: Dict[str, str] = {}
     with click.progressbar(paths, label="Indexing") as progress:
         for path in progress:
-            image = safe_load_image(str(path))
+            try:
+                image = safe_load_image(str(path))
+            except click.ClickException as e:
+                failed[str(path)] = e.message
+                continue
             sigma = quantization_sigma(str(path)) or 0.0
             engine.index_target(image, path.name, jpeg_sigma=sigma)
             images[path.name] = (image, sigma)
     click.echo("Searching every image against the others...")
     links = build_provenance(engine, images, fdr=fdr, copy_moves=copy_moves)
 
-    click.echo(f"\n{len(links)} link(s) at FDR {fdr} among {len(paths)} image(s):")
+    click.echo(f"\n{len(links)} link(s) at FDR {fdr} among {len(images)} image(s):")
     for link in links:
         what = "duplicated within" if link.a == link.b else "shared by"
         pair = link.a if link.a == link.b else f"{link.a} <-> {link.b}"
@@ -460,6 +497,7 @@ def provenance(
     if dot_output:
         with open(dot_output, "w") as f:
             f.write(to_dot(links))
+    exit_with_failures(failed, len(paths))
 
 
 @cli.command("hash")
@@ -561,6 +599,8 @@ def hash_command(
     except (ValueError, OSError) as e:
         raise click.ClickException(f"Can't read hash list: {e}")
 
+    refuse_overwriting([*images, *filter(None, [hash_list])], [json_output])
+
     # Check the output path first so a bad one fails before any image is sent
     # anywhere, without creating or truncating the file until there is a result.
     if json_output:
@@ -584,10 +624,15 @@ def hash_command(
             raise click.ClickException(str(e))
 
     report = []
+    failed: Dict[str, str] = {}
     for path in images:
         hashes = []
         if names:
-            image = safe_load_image(path)
+            try:
+                image = safe_load_image(path)
+            except click.ClickException as e:
+                failed[path] = e.message
+                continue
             try:
                 hashes = hash_image(image, names, dihedral=thorough)
             except (DependencyError, ValueError) as e:
@@ -599,7 +644,9 @@ def hash_command(
                 with open(path, "rb") as f:
                     verdict = photodna_client.match(f.read())
             except OSError as e:
-                raise click.ClickException(f"Can't read {path}: {e}")
+                failed[path] = f"Can't read {path}: {e}"
+            except photodna.PhotoDnaImageError as e:
+                failed[path] = str(e)
             except photodna.PhotoDnaError as e:
                 raise click.ClickException(str(e))
         result = (
@@ -631,15 +678,19 @@ def hash_command(
                 click.echo(
                     f"  match {ident} ({m.algorithm}) distance={m.distance} variant={m.variant}"
                 )
+            for algo in result.not_in_list:
+                click.echo(f"  not compared: the list has no {algo} hashes")
             if not result.matches:
-                compared = len(hashes) - len(result.skipped_low_quality)
-                if compared > 0:
+                comparable = [
+                    h for h in hashes if h.algorithm not in result.not_in_list
+                ]
+                if len(comparable) > len(result.skipped_low_quality):
                     click.echo("  no match")
-                elif hashes:
+                elif comparable:
                     click.echo(
                         f"  not compared (all hashes below quality {min_quality})"
                     )
-                else:
+                elif not hashes:
                     click.echo("  no local hashes to compare")
             seen = {(h.algorithm, h.quality) for h in result.skipped_low_quality}
             for algo, quality in sorted(seen):
@@ -647,7 +698,7 @@ def hash_command(
                     f"  skipped {algo} hash: quality {quality} is below {min_quality}"
                 )
 
-    if json_output:
+    if json_output and report:
 
         def hash_dict(h):
             return {
@@ -676,9 +727,11 @@ def hash_command(
                         hash_dict(h)
                         for h in (result.skipped_low_quality if result else [])
                     ],
+                    "not_in_list": result.not_in_list if result else [],
                 }
                 for path, hashes, result, verdict in report
-            ]
+            ],
+            "failed": [{"path": p, "error": e} for p, e in failed.items()],
         }
         for entry, (_, _, _, verdict) in zip(doc["images"], report):
             if verdict is not None:
@@ -696,6 +749,7 @@ def hash_command(
         except (OSError, TypeError, ValueError) as e:
             os.unlink(tmp)
             raise click.ClickException(f"Can't write {json_output}: {e}")
+    exit_with_failures(failed, len(images))
 
 
 @cli.command()

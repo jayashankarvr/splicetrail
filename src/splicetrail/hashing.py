@@ -20,6 +20,7 @@ import numpy as np
 from PIL import Image
 
 from .exceptions import DependencyError
+from .images import to_uint8
 
 # Meta's order for pdqhash.compute_dihedral, and the order of the sample files
 # in ThreatExchange's pdq/data/reg-test-input/dih.
@@ -90,39 +91,8 @@ def _as_rgb(image: np.ndarray) -> np.ndarray:
             f"expected a (H, W) or (H, W, 3) image, got shape {image.shape}"
         )
     if image.dtype != np.uint8:
-        image = _to_uint8(image)
+        image = to_uint8(image)
     return np.ascontiguousarray(image)
-
-
-def _to_uint8(image: np.ndarray) -> np.ndarray:
-    """Convert to uint8 without changing the picture's brightness scale.
-
-    PDQ's quality score is absolute, so stretching a dark frame to full range
-    would let it past the quality gate. Floats are read as 0..1 when nothing
-    exceeds 1, else as 0..255; uint16 as 0..65535; other integers and bool
-    as 0..255. Anything outside those ranges is refused rather than guessed.
-    """
-    if image.dtype == bool:
-        return image.astype(np.uint8) * 255
-    if image.dtype == np.uint16:
-        return ((image.astype(np.uint32) + 128) // 257).astype(np.uint8)
-    if np.issubdtype(image.dtype, np.integer):
-        if image.size and (image.min() < 0 or image.max() > 255):
-            raise ValueError(
-                "integer pixels must be within 0..255 (or use uint8/uint16)"
-            )
-        return image.astype(np.uint8)
-    if not np.issubdtype(image.dtype, np.floating):
-        raise ValueError(f"unsupported pixel type {image.dtype}")
-    if image.size and not np.isfinite(image).all():
-        raise ValueError("pixel values must be finite")
-    low, top = (image.min(), image.max()) if image.size else (0.0, 0.0)
-    if low < 0 or top > 255:
-        raise ValueError("float pixels must be within 0..1 or 0..255")
-    scale = np.float32(255.0 if top <= 1.0 else 1.0)
-    return np.asarray(
-        np.rint(image.astype(np.float32, copy=False) * scale).astype(np.uint8)
-    )
 
 
 def _bits_to_hex(bits: np.ndarray) -> str:
@@ -299,7 +269,7 @@ def hash_image(
     """Hash an image with each algorithm; with ``dihedral``, hash all eight variants.
 
     ``image`` is (H, W), (H, W, 3) or (H, W, 4). uint8 is used as is; see
-    _to_uint8 for how other pixel types are read.
+    ``images.to_uint8`` for how other pixel types are read.
     """
     if algorithms is None:
         algorithms = available_algorithms()
@@ -386,7 +356,8 @@ def load_hash_list(path: str, algorithm: Optional[str] = None) -> HashList:
     Rows are ``algorithm,hash,id``, ``hash,id`` or just ``hash``; the last two
     need ``algorithm``. A header line, blank lines, CRLF endings, upper-case hex
     and a UTF-8 BOM are all fine. Rows without an id get their line number
-    in the file as id. A bad row raises ValueError naming its line.
+    in the file as id. A bad row raises ValueError naming its line, and so does
+    a list with no hashes: checking against it would clear every image.
     """
     algos: List[str] = []
     hexes: List[str] = []
@@ -433,6 +404,8 @@ def load_hash_list(path: str, algorithm: Optional[str] = None) -> HashList:
             algos.append(name)
             hexes.append(value)
             ids.append(ident)
+    if not hexes:
+        raise ValueError(f"{path} has no hashes in it")
     return HashList(
         algorithms=np.array(algos, dtype=object),
         hexes=np.array(hexes, dtype=object),
@@ -453,8 +426,16 @@ class HashMatch:
 
 @dataclass
 class MatchReport:
+    """What matched, and what couldn't be compared.
+
+    No matches means "not on the list" only for hashes in neither of the
+    other two fields.
+    """
+
     matches: List[HashMatch]
     skipped_low_quality: List[ImageHash]
+    # Algorithms hashed here that the list holds no hashes of.
+    not_in_list: List[str] = field(default_factory=list)
 
 
 _POPCOUNT = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
@@ -484,8 +465,13 @@ def match_hashes(
     An entry matched by several variants is reported once, at its closest.
     """
     skipped: List[ImageHash] = []
+    not_in_list: List[str] = []
     best: Dict[tuple, HashMatch] = {}
     for h in hashes:
+        if h.algorithm not in _HEX_LENGTH or hash_list.matrix(h.algorithm) is None:
+            if h.algorithm not in not_in_list:
+                not_in_list.append(h.algorithm)
+            continue
         if h.quality is not None and h.quality < min_quality:
             skipped.append(h)
             continue
@@ -494,7 +480,7 @@ def match_hashes(
             if max_distance is not None
             else DEFAULT_DISTANCE.get(h.algorithm)
         )
-        if limit is None or h.algorithm not in _HEX_LENGTH:
+        if limit is None:
             continue
         found = hash_list.matrix(h.algorithm)
         if found is None:
@@ -516,4 +502,6 @@ def match_hashes(
                     variant=h.variant,
                 )
     matches = sorted(best.values(), key=lambda m: m.distance)
-    return MatchReport(matches=matches, skipped_low_quality=skipped)
+    return MatchReport(
+        matches=matches, skipped_low_quality=skipped, not_in_list=not_in_list
+    )

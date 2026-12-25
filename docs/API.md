@@ -126,7 +126,9 @@ it atomically, so a crash leaves the last complete save. Indexed images are
 kept there as lossless PNGs, because a reloaded index re-reads patches from
 them; the snapshot records each PNG's SHA-256, and a target whose file no
 longer matches it is skipped and listed in `/match`'s `unavailable_targets`.
-Moving the whole directory keeps the hashes. A save rewrites the whole index, so it gets slower as the index grows;
+Moving the whole directory keeps the hashes. The directory belongs to one
+server process at a time (a second one refuses to start), and files in it that
+the server didn't create are left alone. A save rewrites the whole index, so it gets slower as the index grows;
 files aren't fsynced, so a power cut (unlike a process crash) can lose the
 last save. A saved index keeps the patch size and other index-shaping settings
 it was built with, whatever the server is started with. If the directory
@@ -591,6 +593,9 @@ curl -X POST "http://localhost:8000/hash?algorithm=pdq&algorithm=phash" \
     {"id": "bridge", "algorithm": "pdq",
      "hash": "d8f8f0cee0f4a84f0637022a078f67f0b36e2ed596621e1d33e6339c4e9c9b22",
      "distance": 0, "variant": "original"}
+  ],
+  "not_compared": [
+    {"algorithm": "phash", "reason": "not_in_list"}
   ]
 }
 ```
@@ -603,6 +608,9 @@ curl -X POST "http://localhost:8000/hash?algorithm=pdq&algorithm=phash" \
     50 are not matched
   - `variant`: `original`, or the rotation/flip that was hashed (`rot90`,
     `rot180`, `rot270`, `flip_x`, `flip_y`, `flip_diag`, `flip_antidiag`)
+- `not_compared`: Present with `matches`. Algorithms whose hashes weren't checked:
+  `low_quality` (PDQ quality below 50) or `not_in_list` (the list has no hashes
+  of that algorithm). An empty `matches` clears the image only if this is empty too
 - `matches`: Present only when the server was started with a hash list
   (`splicetrail serve --hash-list known.csv` or `SPLICETRAIL_HASH_LIST`). List entries
   within the algorithm's distance (31 bits for `pdq`, 10 for `phash` and
@@ -860,16 +868,20 @@ if (result.heatmap_base64) {
 
 ### Optimize Index Size
 
-1. **Increase stride**: Fewer patches, faster indexing
-   ```bash
-   export SPLICETRAIL_STRIDE=2  # 4x fewer patches
-   ```
-
-2. **Set an entropy threshold**: drop weakly textured patches (bits; must be
+1. **Set an entropy threshold**: drop weakly textured patches (bits; must be
    below log2(8) = 3 for the 8-bin histogram, or nothing passes)
    ```bash
    export SPLICETRAIL_ENTROPY_THRESHOLD=2.0
    ```
+
+### Faster Matching
+
+Raise the stride to check fewer patches of the questioned image. Targets are
+always indexed at every pixel, so copies at any shift are still found; very
+small ones may not be.
+```bash
+export SPLICETRAIL_STRIDE=2  # 4x fewer patches
+```
 
 ### Concurrent Requests
 
@@ -877,7 +889,8 @@ Index, match and delete run in a worker thread, so the server stays responsive
 (health checks keep answering). They take turns on the engine, so throughput
 doesn't grow with client concurrency, and requests queued longer than
 `SPLICETRAIL_LOCK_TIMEOUT` get 503. Each server process has its own index, so
-more replicas don't share targets (a shared index isn't supported). Client-side
+more replicas don't share targets, and a second process on the same
+`SPLICETRAIL_INDEX_DIR` refuses to start. Client-side
 concurrency still works:
 
 ```python

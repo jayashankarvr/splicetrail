@@ -1,9 +1,12 @@
 """Tests for CLI parameter validation."""
 
 import click
+import numpy as np
 import pytest
+from click.testing import CliRunner
+from PIL import Image
 
-from splicetrail.cli import build_config, validate_params
+from splicetrail.cli import build_config, cli, validate_params
 
 
 class TestValidateParams:
@@ -38,3 +41,49 @@ class TestValidateParams:
         assert build_config(None, None, None).entropy_threshold == 1.5
         # an explicit -e 0 still disables it
         assert build_config(None, None, 0.0).entropy_threshold is None
+
+
+class TestFilesAreHandledSafely:
+    """Nothing skipped in silence, and never an input image overwritten."""
+
+    @pytest.fixture
+    def folder(self, tmp_path):
+        rng = np.random.RandomState(0)
+        for name in ("a.jpeg", "b.JPG", "c.webp", "d.png"):
+            pixels = rng.randint(3, 252, (40, 40, 3)).astype(np.uint8)
+            Image.fromarray(pixels).save(tmp_path / name)
+        return tmp_path
+
+    def test_index_and_provenance_take_every_image_type(self, folder):
+        result = CliRunner().invoke(
+            cli, ["index", str(folder), "-o", str(folder / "i")]
+        )
+        assert result.exit_code == 0 and "Found 4 images" in result.output
+        result = CliRunner().invoke(cli, ["provenance", str(folder)])
+        assert result.exit_code == 0 and "among 4 image(s)" in result.output
+
+    @pytest.mark.parametrize("option", ["-o", "--json", "--html"])
+    def test_match_wont_overwrite_an_input(self, folder, option):
+        source, target = str(folder / "d.png"), str(folder / "a.jpeg")
+        before = (folder / "d.png").read_bytes()
+        result = CliRunner().invoke(cli, ["match", source, target, option, source])
+        assert result.exit_code != 0 and "is the input image" in result.output
+        assert (folder / "d.png").read_bytes() == before
+
+    def test_one_bad_file_doesnt_stop_a_batch(self, folder):
+        CliRunner().invoke(cli, ["index", str(folder), "-o", str(folder / "i")])
+        (folder / "bad.png").write_bytes(b"not an image")
+        good, bad = str(folder / "d.png"), str(folder / "bad.png")
+
+        result = CliRunner().invoke(cli, ["scan", str(folder / "i"), bad, good])
+        assert result.exit_code == 1
+        assert f"{good}: " in result.output and "1 of 2 image(s)" in result.output
+
+        links = folder / "links.json"
+        result = CliRunner().invoke(
+            cli, ["provenance", str(folder), "--json", str(links)]
+        )
+        assert result.exit_code == 1 and links.exists()
+        assert (
+            "among 4 image(s)" in result.output and "1 of 5 image(s)" in result.output
+        )

@@ -27,6 +27,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 import numpy as np
 from PIL import Image
 
+from splicetrail.images import load_image
 from splicetrail.bench.synthetic import (
     SpliceSample,
     _apply_color_transform,
@@ -48,7 +49,7 @@ def data_dir() -> Path:
 
 
 def _read_rgb(path) -> np.ndarray:
-    return np.asarray(Image.open(path).convert("RGB"))
+    return load_image(str(path))
 
 
 # ----------------------------------------------------------------------

@@ -55,6 +55,7 @@ from splicetrail.extraction.orientation import (
     ring_samples,
 )
 from splicetrail.extraction.pyramid import ImagePyramid
+from splicetrail.images import as_rgb, load_image as load_image
 from splicetrail.jpeg import quantization_sigma
 from splicetrail.logging_config import get_logger
 from splicetrail.report import sha256_file
@@ -1750,7 +1751,7 @@ class ForensicsEngine:
             )
         try:
             with Image.open(io.BytesIO(data)) as decoded:
-                pixels = np.array(decoded.convert("RGB"))
+                pixels = as_rgb(decoded)
             image = self._normalize_image(pixels)
         # PIL raises SyntaxError and struct.error for some truncated files too.
         except (
@@ -2092,8 +2093,3 @@ def _usable_pixels(source: np.ndarray, target: np.ndarray) -> np.ndarray:
     return np.asarray(
         (~(clipped(source) | clipped(target)) | pinned[:, None, :]).all(axis=2)
     )
-
-
-def load_image(path: str) -> np.ndarray:
-    """Load image from file path as RGB numpy array."""
-    return np.array(Image.open(path).convert("RGB"))

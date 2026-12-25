@@ -241,3 +241,40 @@ def test_json_parent_that_is_a_file_fails_early(tmp_path):
     assert result.exit_code != 0
     assert "Can't write" in result.output
     assert ORIGINAL not in result.output
+
+
+def test_list_without_this_algorithm_isnt_a_clean_result(tmp_path):
+    known = tmp_path / "known.csv"
+    known.write_text(f"phash,{'ab' * 8},x1\n")
+    out = tmp_path / "out.json"
+    result = run(ORIGINAL, "-a", "pdq", "--against", str(known), "--json", str(out))
+    assert "not compared: the list has no pdq hashes" in result.output
+    assert "no match" not in result.output
+    assert json.loads(out.read_text())["images"][0]["not_in_list"] == ["pdq"]
+
+
+@pytest.mark.parametrize("text", ["", "algorithm,hash,id\n"])
+def test_empty_list_is_refused(tmp_path, text):
+    known = tmp_path / "known.csv"
+    known.write_text(text)
+    result = run(ORIGINAL, "-a", "pdq", "--against", str(known))
+    assert result.exit_code != 0 and "no hashes" in result.output
+
+
+def test_bad_image_doesnt_stop_the_others(tmp_path):
+    bad = tmp_path / "bad.jpg"
+    bad.write_bytes(b"not an image")
+    out = tmp_path / "out.json"
+    result = run(str(bad), ORIGINAL, "-a", "pdq", "--json", str(out))
+    assert result.exit_code == 1 and "1 of 2 image(s)" in result.output
+    doc = json.loads(out.read_text())
+    assert [i["path"] for i in doc["images"]] == [ORIGINAL]
+    assert [f["path"] for f in doc["failed"]] == [str(bad)]
+
+
+def test_json_wont_overwrite_an_image(tmp_path):
+    image = tmp_path / "evidence.jpg"
+    image.write_bytes(Path(ORIGINAL).read_bytes())
+    result = run(str(image), "-a", "pdq", "--json", str(image))
+    assert result.exit_code != 0 and "is the input image" in result.output
+    assert image.read_bytes() == Path(ORIGINAL).read_bytes()

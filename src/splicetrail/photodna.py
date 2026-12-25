@@ -32,7 +32,7 @@ try:
 except ImportError:  # only needed once a client is made; see PhotoDnaClient
     requests = None  # type: ignore[assignment]  # optional extra, checked at use
 
-__all__ = ["PhotoDnaClient", "PhotoDnaError"]
+__all__ = ["PhotoDnaClient", "PhotoDnaError", "PhotoDnaImageError"]
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +44,14 @@ APPLY_URL = "https://www.microsoft.com/en-us/photodna"
 class PhotoDnaError(Exception):
     """The PhotoDNA service can't be used, or it didn't give a usable answer."""
 
+
+class PhotoDnaImageError(PhotoDnaError):
+    """The service answered but gave no verdict on this image; others may be fine."""
+
+
+# Status.Code of a checked image. Anything else is an error (unreadable or too
+# small an image, say) that still arrives as HTTP 200.
+_STATUS_OK = "3000"
 
 _LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 
@@ -103,7 +111,11 @@ class PhotoDnaClient:
         return f"PhotoDnaClient(endpoint={self.endpoint!r}, timeout={self.timeout!r})"
 
     def match(self, image_bytes: bytes) -> dict:
-        """Ask the service about an image; returns its JSON verdict as-is."""
+        """Ask the service about an image; returns its JSON verdict as-is.
+
+        Raises PhotoDnaImageError when the reply's own status says the image
+        wasn't checked, and PhotoDnaError when the service can't be used.
+        """
         body = {
             "DataRepresentation": "inline",
             "Value": base64.b64encode(image_bytes).decode("ascii"),
@@ -153,4 +165,13 @@ class PhotoDnaClient:
                 "PhotoDNA service returned a response that isn't JSON "
                 "(an error page, perhaps); check the endpoint"
             ) from None
+        details = verdict.get("Status")
+        code = details.get("Code") if isinstance(details, dict) else None
+        if code is not None and str(code) != _STATUS_OK:
+            shown = code if isinstance(code, int) else "unknown"
+            log.warning("PhotoDNA service returned status code %s", shown)
+            raise PhotoDnaImageError(
+                f"PhotoDNA didn't check the image (status code {shown}); see the "
+                "service's documentation for the code"
+            )
         return verdict
