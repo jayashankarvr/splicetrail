@@ -1959,7 +1959,7 @@ def _box_iou(a, b) -> float:
     inter = max(0, min(ax + aw, bx + bw) - max(ax, bx)) * max(
         0, min(ay + ah, by + bh) - max(ay, by)
     )
-    return inter / float(aw * ah + bw * bh - inter)
+    return float(inter / (aw * ah + bw * bh - inter))
 
 
 def _accept_further_copies(regions: List[CoherentRegion], overlap: float = 0.5) -> None:
