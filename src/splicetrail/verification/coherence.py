@@ -37,6 +37,8 @@ class CoherentRegion:
     # Region hypotheses tried in the search that produced this region; NFA is
     # n_tests times the region's own p-value (used for FDR across searches).
     n_tests: Optional[float] = None
+    # Copy-move only: log10_p before the repeated-texture test raised it.
+    log10_p_unopposed: Optional[float] = None
 
     @property
     def log10_p(self) -> Optional[float]:
@@ -232,8 +234,9 @@ def find_rigid_regions(
 
     The region's ``offset`` is the translation and ``rotation`` the angle,
     with target centre = R(rotation) @ source centre + offset. Stops after
-    ``max_regions``: past that point, what's left are chance clusters of a
-    few matches that couldn't reach significance anyway.
+    ``max_regions`` per image: past that point, what's left are chance clusters
+    of a few matches that couldn't reach significance anyway. The cap is per
+    image so that one textured target can't use up the budget of the next.
     """
     rng = np.random.RandomState(0)
     tol = max(offset_tolerance, 1)
@@ -248,6 +251,7 @@ def find_rigid_regions(
         tgt = np.array([m.target_coord for m in group], dtype=np.float64) + half
         rot = np.array([m.rotation for m in group], dtype=np.float64)
         alive = np.ones(len(group), dtype=bool)
+        found = 0
         # Matches sorted by angle (with a wrapped copy at both ends), so each seed
         # only looks at the ~1/12 of matches whose angle can agree with it.
         order = np.argsort(rot)
@@ -268,7 +272,7 @@ def find_rigid_regions(
             pred = _rotate(src[cand], theta) + shift
             return np.asarray(cand[np.abs(pred - tgt[cand]).max(axis=1) <= slack])
 
-        while alive.sum() >= min_cluster_size and len(regions) < max_regions:
+        while alive.sum() >= min_cluster_size and found < max_regions:
             remaining = np.nonzero(alive)[0]
             best = None
             for seed in rng.choice(
@@ -302,6 +306,7 @@ def find_rigid_regions(
             )
             region.rotation = theta
             regions.append(region)
+            found += 1
             alive[inliers] = False
 
     regions.sort(key=lambda r: r.confidence, reverse=True)
