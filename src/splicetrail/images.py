@@ -44,11 +44,25 @@ def to_uint8(image: np.ndarray) -> np.ndarray:
     )
 
 
-def as_rgb(image: Image.Image) -> np.ndarray:
+def _fit_depth(grey: np.ndarray) -> np.ndarray:
+    """uint8 from uint16, scaled by the fewest bits (8, 10, ... 16) that hold the maximum.
+
+    Scanners and cameras store 10 and 12-bit data in 16-bit files. Read as
+    0..65535 those keep a handful of grey levels, too few to match anything.
+    """
+    peak = int(grey.max()) if grey.size else 0
+    top = next(t for t in (2**bits - 1 for bits in (8, 10, 12, 14, 16)) if peak <= t)
+    scaled = (grey.astype(np.uint32) * 255 + top // 2) // top
+    return np.asarray(scaled.astype(np.uint8))
+
+
+def as_rgb(image: Image.Image, fit_depth: bool = True) -> np.ndarray:
     """(H, W, 3) uint8 pixels of an opened image.
 
     Pillow's own conversion clips 16-bit and float greyscale at 255, which
     turns an ordinary 16-bit scan white, so those are scaled here instead.
+    ``fit_depth=False`` reads 16-bit files as 0..65535 whatever range they use;
+    hashing needs that, see ``to_uint8``.
     """
     if image.mode.startswith("I") or image.mode == "F":
         grey = np.asarray(image)
@@ -59,14 +73,16 @@ def as_rgb(image: Image.Image) -> np.ndarray:
             if grey.min() < 0 or grey.max() > 65535:
                 raise ValueError("32-bit integer images aren't supported")
             grey = grey.astype(np.uint16)
-        return np.repeat(to_uint8(grey)[..., None], 3, axis=2)
+        fit = fit_depth and grey.dtype == np.uint16
+        pixels = _fit_depth(grey) if fit else to_uint8(grey)
+        return np.repeat(pixels[..., None], 3, axis=2)
     return np.array(image.convert("RGB"))
 
 
-def load_image(path: str) -> np.ndarray:
-    """Load an image file as an RGB uint8 array."""
+def load_image(path: str, fit_depth: bool = True) -> np.ndarray:
+    """Load an image file as an RGB uint8 array; ``fit_depth`` as in ``as_rgb``."""
     with Image.open(path) as image:
-        return as_rgb(image)
+        return as_rgb(image, fit_depth)
 
 
 def find_images(

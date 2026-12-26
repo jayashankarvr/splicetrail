@@ -888,18 +888,19 @@ class ForensicsEngine:
                 localization=localize_region([], source_shape),
             )
 
+        searched = [t for t in self._targets if wanted is None or t in wanted]
         candidates, verified_per_target = self._verified_candidates(
             src_patches,
             src_coords,
             descriptors,
-            target_ids,
+            # Uncheckable targets would only take the others' k_neighbors places.
+            [t for t in searched if t not in skipped] if skipped else target_ids,
             jpeg_sigma,
             mirror_width,
             skipped=skipped,
         )
         matches = candidates.matches
 
-        searched = [t for t in self._targets if wanted is None or t in wanted]
         n_tests = self._count_tests(source_shape, len(src_patches), searched)
         regions: List[CoherentRegion] = []
         if self.config.coherence_enabled and matches:
@@ -980,7 +981,7 @@ class ForensicsEngine:
         more_matches = []
         rounds = 1
         while fresh:
-            left = [t for t in searched if t not in found]
+            left = [t for t in searched if t not in found and t not in skipped]
             if not left:
                 break
             for r in fresh:
@@ -1181,18 +1182,31 @@ class ForensicsEngine:
     ):
         """k-NN search plus the per-patch chi-square pre-filter, vectorized.
 
-        Targets whose pixels can't be loaded are recorded in ``skipped`` (id -> reason).
+        Targets whose pixels can't be loaded are recorded in ``skipped`` (id -> reason),
+        and the search is repeated without them: their hits took the places of others.
         """
         k = self.config.k_neighbors
         if self._self_min_offset is not None:
             # A patch's nearest neighbours in its own image are mostly itself and
             # its slightly shifted copies; ask for more so real duplicates survive.
             k = 4 * k
-        hits = self.index.search(descriptors, k, only=target_ids)
-        valid = (hits.owner >= 0) & (hits.distances <= self.config.distance_threshold)
-        rows, cols = np.nonzero(valid)
-        owners = hits.owner[rows, cols]
-        tgt_all = hits.patch_idx[rows, cols]
+        while True:
+            hits = self.index.search(descriptors, k, only=target_ids)
+            valid = (hits.owner >= 0) & (
+                hits.distances <= self.config.distance_threshold
+            )
+            rows, cols = np.nonzero(valid)
+            owners = hits.owner[rows, cols]
+            tgt_all = hits.patch_idx[rows, cols]
+            targets = {
+                owner: self._load_target(hits.image_ids[owner], skipped)
+                for owner in np.unique(owners)
+            }
+            unusable = {hits.image_ids[o] for o, t in targets.items() if t is None}
+            if not unusable:
+                break
+            wanted = self._targets if target_ids is None else target_ids
+            target_ids = [t for t in wanted if t not in unusable]
 
         verified_per_target: Dict[str, int] = {}
         parts = []  # one dict of row arrays per verified chunk
@@ -1201,11 +1215,8 @@ class ForensicsEngine:
         src_unclipped = _unclipped(src_patches)
         src_pinned = _pinned_channels(src_patches).any(axis=(1, 2))
 
-        for owner in np.unique(owners):
+        for owner, target in targets.items():
             image_id = hits.image_ids[owner]
-            target = self._load_target(image_id, skipped)
-            if target is None:
-                continue
             sel = owners == owner
             src_idx, tgt_idx = rows[sel], tgt_all[sel]
             noise = self._noise_model(image_id, jpeg_sigma)

@@ -27,6 +27,9 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 import numpy as np
+from PIL import Image
+
+from splicetrail.images import as_rgb
 
 log = logging.getLogger(__name__)
 
@@ -119,6 +122,23 @@ def _image_hashes(image: Optional[np.ndarray]) -> Dict[str, Dict[str, Any]]:
     return out
 
 
+def _pixels_to_hash(path: Optional[str], image: Optional[np.ndarray]):
+    """What ``splicetrail hash`` would hash for this file.
+
+    Matching scales a 16-bit file by the bit depth it uses, hashing doesn't, so
+    those are read again. Anything else hashes the same either way.
+    """
+    if path is None or image is None:
+        return image
+    try:
+        with Image.open(path) as opened:
+            if opened.mode.startswith("I") and opened.size == image.shape[1::-1]:
+                return as_rgb(opened, fit_depth=False)
+    except Exception as e:
+        log.warning("Hashing the given pixels, can't read %s again: %s", path, e)
+    return image
+
+
 def _image_meta(path: Optional[str], image: Optional[np.ndarray]) -> Dict[str, Any]:
     meta: Dict[str, Any] = {"path": path, "sha256": sha256_file(path) if path else None}
     if image is not None:
@@ -127,7 +147,7 @@ def _image_meta(path: Optional[str], image: Optional[np.ndarray]) -> Dict[str, A
     else:
         meta["height"] = None
         meta["width"] = None
-    hashes = _image_hashes(image)
+    hashes = _image_hashes(_pixels_to_hash(path, image))
     if hashes:
         meta["hashes"] = hashes
     return meta

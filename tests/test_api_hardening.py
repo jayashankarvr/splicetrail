@@ -484,11 +484,12 @@ def _persistent_app(monkeypatch, directory, **kwargs):
 
 def test_index_dir_never_deletes_other_files(sample, tmp_path, monkeypatch):
     ours = [
-        tmp_path / "images" / f"{'0' * 32}.png",
+        tmp_path / "images" / f"target-{'0' * 32}.png",
         tmp_path / f"snap-{'0' * 32}" / "engine.index",
     ]
     others = [
         tmp_path / "images" / "evidence1.png",
+        tmp_path / "images" / f"{'0' * 32}.png",  # named by its MD5, say
         tmp_path / "images" / "notes.txt",
         tmp_path / "snap-2024-evidence" / "photo.jpg",
     ]
@@ -503,6 +504,23 @@ def test_index_dir_never_deletes_other_files(sample, tmp_path, monkeypatch):
     assert client.delete("/targets/a").status_code == 200
     assert all(p.read_text() == "x" for p in others)
     assert not any(p.exists() for p in ours)  # leftovers of an earlier run
+
+
+def test_images_named_by_an_older_server_are_still_cleaned_up(
+    sample, tmp_path, monkeypatch
+):
+    # Up to 0.4.1 the server's images were named <32 hex digits>.png.
+    with monkeypatch.context() as m:
+        old = str(tmp_path / "images" / f"{'a' * 32}.png")
+        m.setattr("splicetrail.api.IndexStore.new_image_path", lambda self: old)
+        first = _persistent_app(monkeypatch, tmp_path)
+        r = first.post(
+            "/index", params={"image_id": "a"}, files={"file": _png(sample.donor)}
+        )
+        assert r.status_code == 200 and os.path.exists(old)
+    second = _persistent_app(monkeypatch, tmp_path)
+    assert second.delete("/targets/a").status_code == 200
+    assert os.listdir(tmp_path / "images") == []
 
 
 def test_second_server_on_the_same_index_dir_is_refused(tmp_path, monkeypatch):
