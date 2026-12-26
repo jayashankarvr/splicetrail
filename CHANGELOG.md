@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`target_ids` didn't limit the search.** Hits from other targets took the `k_neighbors` places first and were dropped afterwards, so in a large index a search for one target could find nothing. The nearest-neighbour search itself is limited now, which provenance profits from too.
 - **Many versions of one image hid each other.** Once a region is found, its area is searched again without the targets already reported, until nothing new turns up; with 60 versions indexed, all 60 are reported instead of 22. Each extra round is counted in the NFA.
 - **Three or more copies in one image** were reported as one pair, because the test for repeating texture took the other copies for texture. Every pair is reported once one of them passes that test.
-- **`stride` above 1 missed most copies.** It thinned the index too, so only copies whose shift was a multiple of the stride lined up. It applies to the questioned image alone now. Indexes made with a larger stride still load, with a warning to re-index them.
+- **`stride` above 1 missed most copies.** It thinned the index too, so only copies whose shift was a multiple of the stride lined up. It applies to the questioned image alone now. Indexes made with a larger stride still load, with a warning to re-index them (`search` and `scan` print it too).
 - **Images with a colour channel at 0 or 255 throughout** (no blue at all, say) never matched anything.
 - One source found at two places in a target was reported once instead of twice with `flip_invariant`, `query_scales` or `thorough`.
 - `match_self` counted regions in `stats` that it had filtered out.
@@ -24,10 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `match -o/--json/--html`, `hash --json` and `provenance --json/--dot` refuse to overwrite an input image.
 - One unreadable image no longer stops `hash`, `scan` or `provenance`. The rest are checked, the failures are listed (`failed` in the hash JSON) and the exit code is 1.
 - A PhotoDNA reply that arrives as HTTP 200 but whose `Status.Code` isn't 3000 was passed on as a verdict. It's an error now; in a batch, the other images are still checked.
+- `splicetrail serve` without the `api` extra crashed with a NameError instead of saying what to install.
+- README: links to other files work on PyPI too.
 - README: the synthetic JPEG q85 benchmark row was from before the engine allowed for JPEG rounding error.
 
 ### Changed
-- `faiss-cpu` 1.7.4 or later is required.
+- `faiss-cpu` 1.8.0 or later is required.
 
 ## [0.4.0] - 2026-12-05
 

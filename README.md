@@ -385,7 +385,7 @@ Uploads are capped at 50 MB. Requests that use the engine take turns, and one
 that has started can't be cancelled; it finishes even if the client goes
 away, which is why the pixel cap exists. `/hash?algorithm=photodna` needs both
 `SPLICETRAIL_API_KEY` and `SPLICETRAIL_PHOTODNA_KEY`. Details, status codes and
-examples: [docs/API.md](docs/API.md); security notes: [SECURITY.md](SECURITY.md).
+examples: [docs/API.md](https://github.com/jayashankarvr/splicetrail/blob/main/docs/API.md); security notes: [SECURITY.md](https://github.com/jayashankarvr/splicetrail/blob/main/SECURITY.md).
 
 **API Endpoints:**
 - `GET /` - Health check
@@ -400,7 +400,7 @@ examples: [docs/API.md](docs/API.md); security notes: [SECURITY.md](SECURITY.md)
 - `POST /hash` - Perceptual hashes, checked against the server's hash list
 
 **Interactive Docs:** `http://localhost:8000/docs`
-**API Documentation:** See [docs/API.md](docs/API.md) for details
+**API Documentation:** See [docs/API.md](https://github.com/jayashankarvr/splicetrail/blob/main/docs/API.md) for details
 
 #### Example: Python Client
 
@@ -595,7 +595,7 @@ end (and under `failed` in the JSON), and the exit code is 1.
 In Python, `splicetrail.hashing.hash_image`, `load_hash_list` and `match_hashes` do
 the same (`load_hash_list(path, algorithm="pdq")` for lists without an
 algorithm column). On the server, `POST /hash` does the same (see
-[docs/API.md](docs/API.md#post-hash)), with the list given to
+[docs/API.md](https://github.com/jayashankarvr/splicetrail/blob/main/docs/API.md#post-hash)), with the list given to
 `splicetrail serve --hash-list known.csv` (or `SPLICETRAIL_HASH_LIST`) so it stays on the
 server. The JSON forensic report records each input image's hashes, for the
 local algorithms installed, next to its SHA-256.
@@ -665,7 +665,7 @@ whole images.
 
 ## How it works
 
-A diagram of the architecture and the workflow is in [docs/architecture.drawio](docs/architecture.drawio)
+A diagram of the architecture and the workflow is in [docs/architecture.drawio](https://github.com/jayashankarvr/splicetrail/blob/main/docs/architecture.drawio)
 (two pages; open it in draw.io / diagrams.net).
 
 1. Extract every patch (default 5x5) and drop flat ones. Targets are also
@@ -820,7 +820,7 @@ pytest tests/                            # or: make test
 make lint                                # ruff, black --check, mypy
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+See [CONTRIBUTING.md](https://github.com/jayashankarvr/splicetrail/blob/main/CONTRIBUTING.md).
 
 ## License
 

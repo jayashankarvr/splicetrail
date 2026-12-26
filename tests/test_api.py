@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from splicetrail.api import create_app  # noqa: E402
 from splicetrail.bench.synthetic import make_recolored_splice  # noqa: E402
+from splicetrail.hashing import available_algorithms  # noqa: E402
 
 
 def _png(array):
@@ -241,6 +242,8 @@ def test_photodna_with_server_key(monkeypatch):
 
 
 def test_hash_endpoint_rejects_bad_upload():
+    if not available_algorithms():
+        pytest.skip("no hash library installed")
     client = TestClient(create_app())
     r = client.post("/hash", files={"file": ("x.png", b"not an image", "image/png")})
     assert r.status_code == 400

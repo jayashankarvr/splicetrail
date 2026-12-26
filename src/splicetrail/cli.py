@@ -16,7 +16,7 @@ except ImportError:
 
 from splicetrail import __version__
 from splicetrail.engine import ForensicsEngine, Config
-from splicetrail.exceptions import ConfigurationError
+from splicetrail.exceptions import ConfigurationError, DependencyError
 from splicetrail.images import find_images, load_image
 from splicetrail.jpeg import quantization_sigma
 
@@ -116,6 +116,21 @@ def exit_with_failures(failed: Dict[str, str], total: int) -> None:
     for path, reason in failed.items():
         click.echo(f"  {path}: {reason}", err=True)
     sys.exit(1)
+
+
+def open_index(path: str, **overrides) -> ForensicsEngine:
+    """Load a saved index, saying so if searches in it can't be trusted."""
+    try:
+        engine = ForensicsEngine.load(path, **overrides)
+    except Exception as e:
+        raise click.ClickException(f"Failed to load index: {e}")
+    if engine.index_stride > 1:
+        click.echo(
+            f"Warning: {path} was indexed by an older version with stride "
+            f"{engine.index_stride}, which misses most copies. Re-index the images.",
+            err=True,
+        )
+    return engine
 
 
 def warn_skipped(skipped) -> None:
@@ -336,10 +351,7 @@ def search(
     if verbose:
         click.echo(f"Loading index: {index_file}")
     overrides = {} if threshold is None else {"min_probability": threshold}
-    try:
-        engine = ForensicsEngine.load(index_file, **overrides)
-    except Exception as e:
-        raise click.ClickException(f"Failed to load index: {e}")
+    engine = open_index(index_file, **overrides)
 
     if engine.index.size == 0:
         raise click.ClickException("Index is empty. No images have been indexed.")
@@ -380,10 +392,7 @@ def scan(index_file: str, sources, fdr: float):
 
     if not 0 < fdr < 1:
         raise click.BadParameter(f"fdr must be in (0, 1), got {fdr}")
-    try:
-        engine = ForensicsEngine.load(index_file)
-    except Exception as e:
-        raise click.ClickException(f"Failed to load index: {e}")
+    engine = open_index(index_file)
 
     results = {}
     failed: Dict[str, str] = {}
@@ -550,7 +559,6 @@ def hash_command(
     """Print perceptual hashes of IMAGES and optionally match them against a list."""
     import json
 
-    from splicetrail.exceptions import DependencyError
     from splicetrail.hashing import (
         LOCAL_ALGORITHMS,
         MissingAlgorithmError,
@@ -810,7 +818,7 @@ def serve(
 
     try:
         run_server(host=host, port=port, config=config, hash_list_path=hash_list)
-    except ValueError as e:
+    except (DependencyError, ValueError) as e:
         raise click.ClickException(str(e))
 
 

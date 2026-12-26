@@ -26,10 +26,10 @@ try:
     from fastapi.concurrency import run_in_threadpool
     from fastapi.middleware.cors import CORSMiddleware
     from pydantic import BaseModel
-
-    FASTAPI_AVAILABLE = True
-except ImportError:
-    FASTAPI_AVAILABLE = False
+except ImportError as e:
+    raise ImportError(
+        'the API server needs FastAPI: pip install "splicetrail[api]"'
+    ) from e
 
 from splicetrail import ForensicsEngine, Config, __version__
 from splicetrail.engine import _env_float, _env_int
@@ -541,9 +541,6 @@ def create_app(
     Returns:
         FastAPI application instance
     """
-    if not FASTAPI_AVAILABLE:
-        raise DependencyError('FastAPI required: pip install "splicetrail[api]"')
-
     api_key = os.environ.get("SPLICETRAIL_API_KEY") or None
     max_pixels = _env_int("SPLICETRAIL_MAX_IMAGE_PIXELS", MAX_IMAGE_PIXELS, min_val=1)
     lock_timeout = _env_float(
@@ -1211,6 +1208,6 @@ def __getattr__(name):
     # effects (it would read SPLICETRAIL_HASH_LIST and fail on a bad file).
     if name == "app":
         global app
-        app = create_app() if FASTAPI_AVAILABLE else None
+        app = create_app()
         return app
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

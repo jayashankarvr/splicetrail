@@ -38,7 +38,7 @@ dependencies = [
     "scipy>=1.7.0",
     "pillow>=9.1.0",
     "scikit-learn>=0.24.0",
-    "faiss-cpu>=1.7.4",
+    "faiss-cpu>=1.8.0",
     "click>=8.0.0",
 ]
 
