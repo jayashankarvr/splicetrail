@@ -10,8 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - `splicetrail index` with a file instead of a directory, `splicetrail serve` with a lock file it can't open, and `splicetrail provenance` with equal file names in different folders ended in a traceback. The first two say what's wrong; provenance names images by their path within the directory.
 - `splicetrail hash --json` wrote nothing when every image failed. It writes the failures now, unless the file already exists: an earlier result is still kept, and a message says so.
-- Float TIFFs slightly outside 0..1 or 0..255, as resampling leaves them, were refused, and one just above 1 was read as almost black. Up to 5% outside is clipped, and 0..65535 is accepted.
-- Workers forked from one server, as with gunicorn's `--preload`, deleted each other's targets in `SPLICETRAIL_INDEX_DIR`. Only the first to write may; the others answer 503.
+- Float TIFFs slightly outside 0..1 or 0..255, as resampling leaves them, were refused, and one just above 1 was read as almost black. Up to 5% outside is clipped, and 0..65535 is accepted. A maximum between 1.05 and 8 is refused with a message instead of being read as black.
+- Workers forked from one server, as with gunicorn's `--preload`, deleted each other's targets in `SPLICETRAIL_INDEX_DIR`. Only the first to write may; the others, and a worker that replaces it, answer 503 until the server is restarted.
 - The warning for a target that this version reads differently than the one that indexed it said the image had changed on disk.
 
 ### Changed

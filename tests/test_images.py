@@ -109,7 +109,9 @@ def test_float_files_may_overshoot_a_little(pixels, expected):
     assert as_rgb(image)[0, :, 0].tolist() == expected
 
 
-@pytest.mark.parametrize("pixels", [[-0.5, 1.0], [0.0, 90000.0], [0.0, np.nan]])
+@pytest.mark.parametrize(
+    "pixels", [[-0.5, 1.0], [0.0, 1.2], [0.0, 90000.0], [0.0, np.nan]]
+)
 def test_float_files_with_no_clear_scale_are_refused(pixels):
     with pytest.raises(ValueError):
         as_rgb(Image.fromarray(np.array([pixels], dtype=np.float32)))

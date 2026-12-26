@@ -988,6 +988,8 @@ class ForensicsEngine:
             left = [t for t in searched if t not in found and t not in skipped]
             if not left:
                 break
+            # The more versions there are, the more each round should bring in.
+            widen = min(2**rounds, 8)
             for r in fresh:
                 x, y, w, h = r.source_bbox
                 inside |= (
@@ -1005,8 +1007,7 @@ class ForensicsEngine:
                 jpeg_sigma,
                 mirror_width,
                 skipped=skipped,
-                # The more versions there are, the more each round should bring in.
-                widen=min(2**rounds, 8),
+                widen=widen,
             )
             rounds += 1
             if not candidates.matches:
@@ -1020,6 +1021,7 @@ class ForensicsEngine:
                     verified,
                     n_tests * rounds**2,
                     jpeg_sigma,
+                    widen=widen,
                 )
                 if r.significant
             ]
@@ -1401,9 +1403,14 @@ class ForensicsEngine:
         verified_per_target,
         n_tests,
         jpeg_sigma,
+        widen=1,
     ):
-        """Cluster, fit one color transform per cluster, keep consistent patches, score by NFA."""
+        """Cluster, fit one color transform per cluster, keep consistent patches, score by NFA.
+
+        ``widen`` as in ``_verified_candidates``: more hits hold more regions.
+        """
         cfg = self.config
+        max_regions = _MAX_REGIONS * widen
         # Each cluster: (offset, member rows, image id, rotation).
         if cfg.rotation_invariant:
             row_of = {id(m): i for i, m in enumerate(candidates.matches)}
@@ -1433,9 +1440,9 @@ class ForensicsEngine:
                     scores=candidates.prob,
                     # Clusters are split below, so a compact copy can rank low by total size.
                     limit=(
-                        _MAX_REGIONS
+                        max_regions
                         if self._self_min_offset is not None
-                        else 4 * _MAX_REGIONS
+                        else 4 * max_regions
                     ),
                 )
             ]
@@ -1472,7 +1479,7 @@ class ForensicsEngine:
         window = (2 * cfg.coherence_offset_tolerance + 1) ** 2
         max_log10_nfa = float(np.log10(cfg.max_nfa))
         regions = []
-        for offset, rows, image_id, rotation in clusters[:_MAX_REGIONS]:
+        for offset, rows, image_id, rotation in clusters[:max_regions]:
             target = self._targets[image_id]
             src = src_patches[candidates.src_idx[rows]]
             tgt = self._target_patches(

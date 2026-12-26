@@ -581,6 +581,10 @@ if os.fork() == 0:
 os.wait()
 os.close(let_go)
 os.wait()
+if os.fork() == 0:  # replaces the first, with a memory from before its write
+    print("replacement", index("third"), flush=True)
+    os._exit(0)
+os.wait()
 print("after", TestClient(create_app()).get("/targets").json()["count"])
 """
     done = subprocess.run(
@@ -592,6 +596,7 @@ print("after", TestClient(create_app()).get("/targets").json()["count"])
     )
     lines = [line for line in done.stdout.splitlines() if line]
     assert "first 200" in lines and "second 503" in lines, done.stderr
+    assert "replacement 503" in lines
     assert "after 1" in lines
 
 

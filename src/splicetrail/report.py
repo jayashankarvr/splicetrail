@@ -125,14 +125,14 @@ def _image_hashes(image: Optional[np.ndarray]) -> Dict[str, Dict[str, Any]]:
 def _pixels_to_hash(path: Optional[str], image: Optional[np.ndarray]):
     """What ``splicetrail hash`` would hash for this file.
 
-    Matching scales a 16-bit file by the bit depth it uses, hashing doesn't, so
+    Matching scales a 16-bit or float file by the bit depth it uses, hashing doesn't, so
     those are read again. Anything else hashes the same either way.
     """
     if path is None or image is None:
         return image
     try:
         with Image.open(path) as opened:
-            if opened.mode.startswith("I") and opened.size == image.shape[1::-1]:
+            if opened.mode.startswith(("I", "F")) and opened.size == image.shape[1::-1]:
                 return as_rgb(opened, fit_depth=False)
     except Exception as e:
         log.warning("Hashing the given pixels, can't read %s again: %s", path, e)

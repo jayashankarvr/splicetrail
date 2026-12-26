@@ -302,8 +302,8 @@ class TestUncheckableTargets:
 
 
 def test_many_versions_take_few_rounds():
-    donor, tampered = _texture(1, 80), _texture(2, 80)
-    tampered[20:50, 30:60] = donor[40:70, 10:40]
+    donor, tampered = _texture(1, 50), _texture(2, 50)
+    tampered[10:35, 20:45] = donor[20:45, 5:30]
     engine = ForensicsEngine()
     for i in range(100):
         engine.index_target(donor, str(i))
@@ -312,6 +312,18 @@ def test_many_versions_take_few_rounds():
     result = engine.match(tampered, return_heatmap=False)
     assert len(_found(result)) == 100
     assert len(searches) <= 5
+
+
+def test_every_piece_is_reported_for_every_version():
+    # A round finds more regions the more hits it asks for; none may be cut off.
+    donor, tampered = _texture(1, 60), _texture(2, 60)
+    for x, y in [(4, 4), (4, 36), (36, 4), (36, 36)]:
+        tampered[y : y + 20, x : x + 20] = donor[40 - y : 60 - y, 40 - x : 60 - x]
+    engine = ForensicsEngine()
+    for i in range(60):
+        engine.index_target(donor, str(i))
+    regions = engine.match(tampered, return_heatmap=False).significant_regions
+    assert len(regions) == 240
 
 
 def test_message_when_only_the_reading_of_a_file_changed(tmp_path, caplog):

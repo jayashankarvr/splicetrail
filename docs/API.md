@@ -128,7 +128,9 @@ them; the snapshot records each PNG's SHA-256, and a target whose file no
 longer matches it is skipped and listed in `/match`'s `unavailable_targets`.
 Moving the whole directory keeps the hashes. The directory belongs to one
 server process at a time: a second one refuses to start, and of several workers
-forked from one server only the first to write may, the others answer 503.
+forked from one server only the first to write may. The others, and one that
+replaces it, answer writes with 503 until the server is restarted, and don't see
+its new targets, so run a single worker without preloading.
 Files in it that the server didn't create are left alone. A save rewrites the
 whole index, so it gets slower as the index grows;
 files aren't fsynced, so a power cut (unlike a process crash) can lose the
