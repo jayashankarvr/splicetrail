@@ -69,3 +69,26 @@ def test_find_images(tmp_path):
     assert found("*.jpg, *.PNG") == ["b.JPG", "c.Png", "f.png"]
     assert found("sub/*.jpg") == ["sub/h.jpg", "sub/i.JPG"]
     assert len(found("**/*.jpg")) == 3
+
+
+@pytest.mark.parametrize("bits", [8, 10, 12, 14, 16])
+def test_copy_found_in_sixteen_bit_files_that_use_fewer_bits(tmp_path, bits):
+    rng = np.random.RandomState(0)
+    donor, questioned = rng.rand(100, 100), rng.rand(100, 100)
+    questioned[20:60, 30:70] = donor[40:80, 10:50]
+    paths = [str(tmp_path / f"{name}.png") for name in ("donor", "questioned")]
+    for path, image in zip(paths, (donor, questioned)):
+        Image.fromarray((image * (2**bits - 1)).astype(np.uint16)).save(path)
+    engine = ForensicsEngine()
+    engine.index_target(load_image(paths[0]), "donor", image_path=paths[0])
+    engine.save(str(tmp_path / "idx"))
+    loaded = ForensicsEngine.load(str(tmp_path / "idx"))
+    assert loaded.match(load_image(paths[1])).significant_regions
+
+
+def test_hashing_keeps_the_sixteen_bit_scale(tmp_path):
+    # PDQ's quality gate has to see that this frame is nearly black.
+    path = str(tmp_path / "dark.png")
+    Image.fromarray(np.array([[0, 257, 1023]], dtype=np.uint16)).save(path)
+    assert load_image(path, fit_depth=False)[0, :, 0].tolist() == [0, 1, 4]
+    assert load_image(path)[0, :, 0].tolist() == [0, 64, 255]

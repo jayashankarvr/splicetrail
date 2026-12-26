@@ -237,3 +237,43 @@ def test_texture_around_a_copy_isnt_let_in_with_it():
     ]
     _accept_further_copies(regions, slack=7)
     assert [r.significant for r in regions] == [True, False, False]
+
+
+class TestUncheckableTargets:
+    """Targets that can't be checked mustn't take the places of those that can."""
+
+    @pytest.mark.parametrize("fault", ["missing", "changed"])
+    def test_they_do_not_hide_the_others(self, tmp_path, fault):
+        donor, tampered = _texture(1, 100), _texture(2, 100)
+        tampered[20:60, 30:70] = donor[40:80, 10:50]
+        engine = ForensicsEngine()
+        for i in range(30):
+            # The first 27 are the closest to the copy, so they come up first.
+            image = donor if i < 27 else _jpeg(donor, 85)
+            path = tmp_path / f"{i}.png"
+            Image.fromarray(image).save(path)
+            engine.index_target(image, str(i), image_path=str(path))
+        engine.save(str(tmp_path / "idx"))
+        for i in range(27):
+            path = tmp_path / f"{i}.png"
+            if fault == "missing":
+                path.unlink()
+            else:
+                Image.fromarray(donor[::-1]).save(path)
+        loaded = ForensicsEngine.load(str(tmp_path / "idx"))
+        result = loaded.match(tampered, return_heatmap=False)
+        assert _found(result) == {"27", "28", "29"}
+        skipped = {s["image_id"] for s in result.stats["skipped_targets"]}
+        assert skipped == {str(i) for i in range(27)}
+
+    def test_nothing_left_to_check(self, tmp_path):
+        path = tmp_path / "a.png"
+        Image.fromarray(_texture(1, 60)).save(path)
+        engine = ForensicsEngine()
+        engine.index_target(_texture(1, 60), "a", image_path=str(path))
+        engine.save(str(tmp_path / "idx"))
+        path.unlink()
+        loaded = ForensicsEngine.load(str(tmp_path / "idx"))
+        result = loaded.match(_texture(1, 60))
+        assert not result.coherent_regions
+        assert [s["image_id"] for s in result.stats["skipped_targets"]] == ["a"]

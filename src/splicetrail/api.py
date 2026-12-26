@@ -16,7 +16,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from typing import Optional, List, Dict, Any, Tuple
+from typing import Optional, List, Dict, Any, Set, Tuple
 from urllib.parse import urlsplit
 import numpy as np
 from PIL import Image
@@ -150,7 +150,7 @@ def _too_large() -> "HTTPException":
 
 
 def decode_image(
-    contents: bytes, max_pixels: Optional[int] = None
+    contents: bytes, max_pixels: Optional[int] = None, fit_depth: bool = True
 ) -> Tuple[np.ndarray, float]:
     """
     Decode an uploaded image after checking its format and pixel count.
@@ -187,7 +187,7 @@ def decode_image(
             if image.format == "JPEG"
             else 0.0
         )
-        return as_rgb(image), jpeg_sigma
+        return as_rgb(image, fit_depth), jpeg_sigma
 
     except HTTPException:
         raise
@@ -324,7 +324,10 @@ async def _send_json(send, status: int, body: Dict[str, Any], headers=()) -> Non
 
 # Our own file names; nothing else in the index directory is ever deleted.
 _SNAPSHOT_NAME = re.compile(r"snap-[0-9a-f]{32}")
-_IMAGE_NAME = re.compile(r"[0-9a-f]{32}\.png")
+_IMAGE_NAME = re.compile(r"target-[0-9a-f]{32}\.png")
+# What images were called up to 0.4.1. A user's file named by its MD5 looks the
+# same, so one of these is only deleted if a saved index listed it as a target.
+_OLD_IMAGE_NAME = re.compile(r"[0-9a-f]{32}\.png")
 
 # Lock files this process holds, by (device, inode) so that a directory that was
 # moved is still the same one. Kept open until the process ends, which is when
@@ -396,6 +399,7 @@ class IndexStore:
             if not os.access(directory, os.W_OK | os.X_OK):
                 raise ValueError(_unwritable(directory, "permission denied"))
         self._pointer = os.path.join(self.root, "CURRENT")
+        self._listed: Set[str] = set()  # image names saved indexes have listed
         _hold_directory(self.root)
 
     def _current(self) -> Optional[str]:
@@ -419,6 +423,7 @@ class IndexStore:
             return None
         engine = ForensicsEngine.load(path, **config.to_dict())
         engine.rebase_images(self.images)
+        self._listed |= self._image_names(engine)
         missing = [i for i in engine.target_ids if not engine.target_image_available(i)]
         if missing:
             logger.warning(
@@ -431,7 +436,17 @@ class IndexStore:
         return engine
 
     def new_image_path(self) -> str:
-        return os.path.join(self.images, f"{uuid.uuid4().hex}.png")
+        return os.path.join(self.images, f"target-{uuid.uuid4().hex}.png")
+
+    @staticmethod
+    def _image_names(engine: ForensicsEngine) -> Set[str]:
+        # By file name, not full path: a file any target names is never
+        # deleted, wherever that target thinks the directory is.
+        return {
+            os.path.basename(path)
+            for path in map(engine.get_target_path, engine.target_ids)
+            if path
+        }
 
     def save(self, engine: ForensicsEngine) -> None:
         from splicetrail.search.index import _atomic_write
@@ -456,16 +471,13 @@ class IndexStore:
         for entry in os.listdir(self.root):
             if _SNAPSHOT_NAME.fullmatch(entry) and entry != keep:
                 shutil.rmtree(os.path.join(self.root, entry), ignore_errors=True)
-        # By file name, not full path: a file any target names is never
-        # deleted, wherever that target thinks the directory is.
-        live = {
-            os.path.basename(path)
-            for path in map(engine.get_target_path, engine.target_ids)
-            if path
-        }
+        live = self._image_names(engine)
         for entry in os.listdir(self.images):
             path = os.path.join(self.images, entry)
-            if _IMAGE_NAME.fullmatch(entry) and entry not in live:
+            ours = _IMAGE_NAME.fullmatch(entry) or (
+                _OLD_IMAGE_NAME.fullmatch(entry) and entry in self._listed
+            )
+            if ours and entry not in live:
                 try:
                     os.remove(path)
                 except OSError:
@@ -1035,7 +1047,7 @@ def create_app(
 
         contents = await read_upload(file)
         image_array, _ = await run_in_threadpool(
-            decode_image, contents, max(max_pixels, MAX_HASH_PIXELS)
+            decode_image, contents, max(max_pixels, MAX_HASH_PIXELS), False
         )
 
         try:

@@ -76,10 +76,10 @@ def build_config(
         raise click.BadParameter(str(e))
 
 
-def safe_load_image(path: str) -> np.ndarray:
+def safe_load_image(path: str, fit_depth: bool = True) -> np.ndarray:
     """Load image with helpful error messages."""
     try:
-        img = load_image(path)
+        img = load_image(path, fit_depth)
     except FileNotFoundError:
         raise click.ClickException(f"Image not found: {path}")
     except Exception as e:
@@ -637,7 +637,7 @@ def hash_command(
         hashes = []
         if names:
             try:
-                image = safe_load_image(path)
+                image = safe_load_image(path, fit_depth=False)
             except click.ClickException as e:
                 failed[path] = e.message
                 continue
