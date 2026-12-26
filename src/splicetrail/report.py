@@ -242,6 +242,8 @@ def build_report(
         result: a ``MatchResult`` (matches, best_match, coherent_regions, stats).
         config: the engine ``Config`` used (a relevant subset is recorded).
         source_path/source_image, target_path/target_image: inputs (paths hashed).
+            The arrays must be the files' own pixels when both are given: a 16-bit
+            file is read again for its perceptual hashes.
         heatmap_path: path to a written heatmap artifact, if any.
         tool_version: SpliceTrail version string (defaults to the installed version).
         generated_at: ISO-8601 timestamp (defaults to now, UTC).

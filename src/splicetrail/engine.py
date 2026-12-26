@@ -485,6 +485,8 @@ class _Target:
     # SHA-256 of the file at ``path`` when indexed; None for in-memory targets
     # and for bundles written before hashes were stored.
     sha256: Optional[str] = None
+    # Why the file at ``path`` couldn't be used, and which state of it that was.
+    failure: Optional[Tuple[Tuple, str]] = None
 
 
 @dataclass
@@ -868,13 +870,15 @@ class ForensicsEngine:
         )
 
         # Targets that can't be checked, with why: a missing file is known up
-        # front; a changed or unreadable one only once its pixels are needed.
+        # front; a changed or unreadable one only once its pixels are needed,
+        # and from then on until the file changes again.
         wanted = None if target_ids is None else set(target_ids)
-        skipped: Dict[str, str] = {
-            t: "file_missing"
-            for t in self._targets
-            if (wanted is None or t in wanted) and not self.target_image_available(t)
-        }
+        skipped: Dict[str, str] = {}
+        for image_id, target in self._targets.items():
+            if wanted is None or image_id in wanted:
+                reason = _known_problem(target)
+                if reason:
+                    skipped[image_id] = reason
         if len(src_patches) == 0 or self.index.size == 0:
             return MatchResult(
                 MatchList.empty(self.config.patch_size),
@@ -1001,6 +1005,8 @@ class ForensicsEngine:
                 jpeg_sigma,
                 mirror_width,
                 skipped=skipped,
+                # The more versions there are, the more each round should bring in.
+                widen=min(2**rounds, 8),
             )
             rounds += 1
             if not candidates.matches:
@@ -1179,13 +1185,15 @@ class ForensicsEngine:
         jpeg_sigma=0.0,
         mirror_width=None,
         skipped=None,
+        widen=1,
     ):
         """k-NN search plus the per-patch chi-square pre-filter, vectorized.
 
+        ``widen`` multiplies ``k_neighbors``.
         Targets whose pixels can't be loaded are recorded in ``skipped`` (id -> reason),
         and the search is repeated without them: their hits took the places of others.
         """
-        k = self.config.k_neighbors
+        k = self.config.k_neighbors * widen
         if self._self_min_offset is not None:
             # A patch's nearest neighbours in its own image are mostly itself and
             # its slightly shifted copies; ask for more so real duplicates survive.
@@ -1557,7 +1565,14 @@ class ForensicsEngine:
         if len(far) == 0:
             return none
         cell = 2 * tol + 1
-        cells, which = np.unique(offsets[far] // cell, axis=0, return_inverse=True)
+        # One integer per cell: np.unique on rows is several times slower.
+        grid = offsets[far] // cell
+        low = grid.min(axis=0)
+        width = int(grid[:, 1].max() - low[1]) + 1
+        keys, which = np.unique(
+            (grid[:, 0] - low[0]) * width + grid[:, 1] - low[1], return_inverse=True
+        )
+        cells = np.column_stack([keys // width, keys % width]) + low
         # Count each source patch once per offset cell.
         n_src = int(candidates.src_idx.max()) + 1
         pairs = np.unique(which.ravel() * n_src + candidates.src_idx[far])
@@ -1731,10 +1746,13 @@ class ForensicsEngine:
         if target is None or target.levels is not None:
             return target
         with self._load_lock:  # parallel search passes may ask for the same target
-            target, reason = self._reload_or_reason(image_id)
-        if target is None and skipped is not None:
+            state = _file_state(target.path)  # before reading, so a change shows
+            loaded, reason = self._reload_or_reason(image_id)
+            if loaded is None and state is not None and reason != "file_missing":
+                target.failure = (state, reason)
+        if loaded is None and skipped is not None:
             skipped[image_id] = reason
-        return target
+        return loaded
 
     def _reload_or_reason(self, image_id: str) -> Tuple[Optional[_Target], str]:
         """Reload a target's pixels, or None and why it can't be checked."""
@@ -1785,9 +1803,13 @@ class ForensicsEngine:
             return None, "unreadable"
         fresh, descriptors = self._describe_target(image)
         if len(descriptors) != self.index.count(image_id):
+            why = (
+                "its image changed on disk since it was indexed"
+                if target.sha256 is None
+                else "the version that indexed it read its image differently"
+            )
             logger.warning(
-                f"Skipping target '{image_id}': its image changed on disk since it was "
-                f"indexed (patch count differs); re-index it"
+                f"Skipping target '{image_id}': {why} (patch count differs); re-index it"
             )
             return None, "patch_count_mismatch"
         fresh.path, fresh.jpeg_sigma = target.path, target.jpeg_sigma
@@ -1893,6 +1915,26 @@ def _image_available(target: _Target) -> bool:
     if target.levels is not None:
         return True
     return target.path is not None and os.path.exists(target.path)
+
+
+def _file_state(path: Optional[str]) -> Optional[Tuple]:
+    """Changes whenever the file is written or replaced; None if it isn't there."""
+    try:
+        s = os.stat(path or "")
+    except OSError:
+        return None
+    return (path, s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+
+
+def _known_problem(target: _Target) -> str:
+    """Why a target can't be checked, as far as that's known without reading its file."""
+    if not _image_available(target):
+        return "file_missing"
+    if target.levels is None and target.failure is not None:
+        state, reason = target.failure
+        if state == _file_state(target.path):
+            return reason
+    return ""
 
 
 def _relative_to(path: Optional[str], root: Optional[str]) -> Optional[str]:

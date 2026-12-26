@@ -540,6 +540,61 @@ def test_second_server_on_the_same_index_dir_is_refused(tmp_path, monkeypatch):
     assert "in use by another SpliceTrail server" in second.stderr
 
 
+def test_lock_file_that_cannot_be_opened(tmp_path, monkeypatch):
+    (tmp_path / ".lock").mkdir()  # fails for root too, unlike a mode of 000
+    monkeypatch.setenv("SPLICETRAIL_INDEX_DIR", str(tmp_path))
+    with pytest.raises(ValueError, match="can't open .lock"):
+        create_app()
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+def test_only_one_forked_worker_writes(tmp_path):
+    # What a preloading server does: set the app up, then fork the workers.
+    script = """
+import io, os
+import numpy as np
+from PIL import Image
+from fastapi.testclient import TestClient
+from splicetrail.api import create_app
+
+app = create_app()
+buffer = io.BytesIO()
+pixels = np.random.RandomState(0).randint(0, 256, (40, 40, 3)).astype(np.uint8)
+Image.fromarray(pixels).save(buffer, "PNG")
+
+def index(name):
+    return TestClient(app).post(
+        "/index", params={"image_id": name}, files={"file": buffer.getvalue()}
+    ).status_code
+
+done, wait = os.pipe()
+release, let_go = os.pipe()
+if os.fork() == 0:
+    os.close(let_go)
+    os.write(wait, b"%d" % index("first"))
+    os.read(release, 1)  # stay alive, holding the lock
+    os._exit(0)
+print("first", os.read(done, 3).decode())
+if os.fork() == 0:
+    print("second", index("second"), flush=True)
+    os._exit(0)
+os.wait()
+os.close(let_go)
+os.wait()
+print("after", TestClient(create_app()).get("/targets").json()["count"])
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", script],
+        env={**os.environ, "SPLICETRAIL_INDEX_DIR": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    lines = [line for line in done.stdout.splitlines() if line]
+    assert "first 200" in lines and "second 503" in lines, done.stderr
+    assert "after 1" in lines
+
+
 def test_index_survives_restart_and_delete_persists(sample, tmp_path, monkeypatch):
     first = _persistent_app(monkeypatch, tmp_path)
     r = first.post(

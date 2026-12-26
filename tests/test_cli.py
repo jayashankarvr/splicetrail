@@ -112,3 +112,23 @@ def test_search_warns_about_an_index_thinned_by_an_older_version(tmp_path, thoro
         bundle.write_text(json.dumps(state))
     for args in (["search", image, index], ["scan", index, image]):
         assert "Re-index the images" in CliRunner().invoke(cli, args).output
+
+
+def _textures(folder, *names):
+    pixels = np.random.RandomState(0).randint(3, 252, (60, 60, 3)).astype(np.uint8)
+    for name in names:
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        Image.fromarray(pixels).save(folder / name)
+
+
+def test_index_wants_a_directory(tmp_path):
+    _textures(tmp_path, "a.png")
+    result = CliRunner().invoke(cli, ["index", str(tmp_path / "a.png")])
+    assert result.exit_code == 2 and "is a file" in result.output
+
+
+def test_provenance_with_equal_names_in_different_folders(tmp_path):
+    _textures(tmp_path, "x/a.png", "y/a.png")
+    result = CliRunner().invoke(cli, ["provenance", str(tmp_path), "-p", "*/a.png"])
+    assert result.exit_code == 0, result.output
+    assert "x/a.png <-> y/a.png" in result.output

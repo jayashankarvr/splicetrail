@@ -92,3 +92,24 @@ def test_hashing_keeps_the_sixteen_bit_scale(tmp_path):
     Image.fromarray(np.array([[0, 257, 1023]], dtype=np.uint16)).save(path)
     assert load_image(path, fit_depth=False)[0, :, 0].tolist() == [0, 1, 4]
     assert load_image(path)[0, :, 0].tolist() == [0, 64, 255]
+
+
+@pytest.mark.parametrize(
+    "pixels, expected",
+    [
+        ([0.0, 0.5, 1.02], [0, 128, 255]),
+        ([-0.01, 0.5, 1.0], [0, 128, 255]),
+        ([-3.0, 100.0, 255.4], [0, 100, 255]),
+        ([0.0, 32768.0, 65535.0], [0, 128, 255]),
+        ([0.0, 511.5, 1023.0], [0, 128, 255]),
+    ],
+)
+def test_float_files_may_overshoot_a_little(pixels, expected):
+    image = Image.fromarray(np.array([pixels], dtype=np.float32))
+    assert as_rgb(image)[0, :, 0].tolist() == expected
+
+
+@pytest.mark.parametrize("pixels", [[-0.5, 1.0], [0.0, 90000.0], [0.0, np.nan]])
+def test_float_files_with_no_clear_scale_are_refused(pixels):
+    with pytest.raises(ValueError):
+        as_rgb(Image.fromarray(np.array([pixels], dtype=np.float32)))

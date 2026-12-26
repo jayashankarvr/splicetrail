@@ -277,3 +277,53 @@ class TestUncheckableTargets:
         result = loaded.match(_texture(1, 60))
         assert not result.coherent_regions
         assert [s["image_id"] for s in result.stats["skipped_targets"]] == ["a"]
+
+    def test_a_changed_file_is_read_once_until_it_changes_again(self, tmp_path):
+        donor, tampered = _texture(1, 100), _texture(2, 100)
+        tampered[20:60, 30:70] = donor[40:80, 10:50]
+        path = tmp_path / "a.png"
+        Image.fromarray(donor).save(path)
+        original = path.read_bytes()
+        engine = ForensicsEngine()
+        engine.index_target(donor, "a", image_path=str(path))
+        engine.save(str(tmp_path / "idx"))
+        Image.fromarray(donor[::-1]).save(path)
+        loaded = ForensicsEngine.load(str(tmp_path / "idx"))
+        reads, reload = [], loaded._reload_or_reason
+        loaded._reload_or_reason = lambda i: reads.append(i) or reload(i)
+        for _ in range(3):
+            stats = loaded.match(tampered, return_heatmap=False).stats
+            assert stats["skipped_targets"] == [
+                {"image_id": "a", "reason": "hash_mismatch"}
+            ]
+        assert reads == ["a"]
+        path.write_bytes(original)
+        assert _found(loaded.match(tampered, return_heatmap=False)) == {"a"}
+
+
+def test_many_versions_take_few_rounds():
+    donor, tampered = _texture(1, 80), _texture(2, 80)
+    tampered[20:50, 30:60] = donor[40:70, 10:40]
+    engine = ForensicsEngine()
+    for i in range(100):
+        engine.index_target(donor, str(i))
+    searches, search = [], engine.index.search
+    engine.index.search = lambda *a, **k: searches.append(1) or search(*a, **k)
+    result = engine.match(tampered, return_heatmap=False)
+    assert len(_found(result)) == 100
+    assert len(searches) <= 5
+
+
+def test_message_when_only_the_reading_of_a_file_changed(tmp_path, caplog):
+    donor = _texture(1, 80)
+    path = tmp_path / "a.png"
+    Image.fromarray(donor).save(path)
+    engine = ForensicsEngine()
+    # Same file, other pixels: what a version that scales it differently does.
+    engine.index_target(donor[:, :70], "a", image_path=str(path))
+    engine.save(str(tmp_path / "idx"))
+    loaded = ForensicsEngine.load(str(tmp_path / "idx"))
+    stats = loaded.match(donor, return_heatmap=False).stats
+    assert stats["skipped_targets"][0]["reason"] == "patch_count_mismatch"
+    assert "read its image differently" in caplog.text
+    assert "changed on disk" not in caplog.text

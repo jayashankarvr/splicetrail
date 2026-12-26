@@ -278,3 +278,13 @@ def test_json_wont_overwrite_an_image(tmp_path):
     result = run(str(image), "-a", "pdq", "--json", str(image))
     assert result.exit_code != 0 and "is the input image" in result.output
     assert image.read_bytes() == Path(ORIGINAL).read_bytes()
+
+
+def test_json_lists_the_failures_when_every_image_fails(tmp_path):
+    bad, out = tmp_path / "bad.jpg", tmp_path / "out.json"
+    bad.write_bytes(b"not an image")
+    result = run(str(bad), "-a", "pdq", "--json", str(out))
+    assert result.exit_code == 1
+    doc = json.loads(out.read_text())
+    assert doc["images"] == []
+    assert [f["path"] for f in doc["failed"]] == [str(bad)]

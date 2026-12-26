@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `splicetrail index` with a file instead of a directory, `splicetrail serve` with a lock file it can't open, and `splicetrail provenance` with equal file names in different folders ended in a traceback. The first two say what's wrong; provenance names images by their path within the directory.
+- `splicetrail hash --json` wrote nothing when every image failed. The failures are in the file now.
+- Float TIFFs slightly outside 0..1 or 0..255, as resampling leaves them, were refused, and one just above 1 was read as almost black. Up to 5% outside is clipped, and 0..65535 is accepted.
+- Workers forked from one server, as with gunicorn's `--preload`, deleted each other's targets in `SPLICETRAIL_INDEX_DIR`. Only the first to write may; the others answer 503.
+- The warning for a target that this version reads differently than the one that indexed it said the image had changed on disk.
+
+### Changed
+- Copy-move search is faster on images with much repetition, and a search that finds many versions of one image needs fewer rounds.
+- A target whose file changed or can't be read is remembered until the file changes again, so it no longer slows down every search.
+
 ## [0.4.2] - 2026-12-27
 
 ### Fixed
@@ -20,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Rotated copies were missed depending on the order images were indexed in.** In rotation mode (and so `thorough`) one limit of 100 candidate regions was shared by every target, and the first textured images used it up. Each target has its own now.
 - **`target_ids` didn't limit the search.** Hits from other targets took the `k_neighbors` places first and were dropped afterwards, so in a large index a search for one target could find nothing. The nearest-neighbour search itself is limited now, which provenance profits from too.
 - **Many versions of one image hid each other.** Once a region is found, its area is searched again without the targets already reported, until nothing new turns up; with 60 versions indexed, all 60 are reported instead of 22. Each extra round is counted in the NFA.
-- **Three or more copies in one image** were reported as one pair, because the test for repeating texture took the other copies for texture. Every pair is reported once one of them passes that test.
+- **Three or more copies in one image** were reported as one pair, because the test for repeating texture took the other copies for texture. The other pairs are reported once one of them passes that test. Evenly spaced copies can still be listed as fewer pairs, though the mask covers them all.
 - **`stride` above 1 missed most copies.** It thinned the index too, so only copies whose shift was a multiple of the stride lined up. It applies to the questioned image alone now. Indexes made with a larger stride still load, with a warning to re-index them (`search` and `scan` print it too).
 - **Images with a colour channel at 0 or 255 throughout** (no blue at all, say) never matched anything.
 - One source found at two places in a target was reported once instead of twice with `flip_invariant`, `query_scales` or `thorough`.

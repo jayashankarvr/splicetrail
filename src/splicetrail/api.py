@@ -329,13 +329,13 @@ _IMAGE_NAME = re.compile(r"target-[0-9a-f]{32}\.png")
 # same, so one of these is only deleted if a saved index listed it as a target.
 _OLD_IMAGE_NAME = re.compile(r"[0-9a-f]{32}\.png")
 
-# Lock files this process holds, by (device, inode) so that a directory that was
-# moved is still the same one. Kept open until the process ends, which is when
-# the OS lets go of them.
-_held_locks: Dict[Tuple[int, int], Any] = {}
+# Lock files held, by (pid, device, inode): a directory that was moved is still
+# the same one, and a forked worker doesn't take its parent's locks for its own.
+# Kept open until the process ends, which is when the OS lets go of them.
+_held_locks: Dict[Tuple[int, int, int], Any] = {}
 
 
-def _hold_directory(root: str) -> None:
+def _hold_directory(root: str, name: str = ".lock") -> None:
     """
     Claim an index directory for this process.
 
@@ -343,11 +343,16 @@ def _hold_directory(root: str) -> None:
     of them on one directory would delete each other's targets.
 
     Raises:
-        ValueError: if another process holds it
+        ValueError: if another process holds it, or the lock file can't be opened
     """
-    lock = open(os.path.join(root, ".lock"), "a+")
+    try:
+        lock = open(os.path.join(root, name), "a+")
+    except OSError as e:
+        raise ValueError(
+            _unwritable(root, f"can't open {name}: {e.strerror or e}")
+        ) from e
     info = os.fstat(lock.fileno())
-    key = (info.st_dev, info.st_ino)
+    key = (os.getpid(), info.st_dev, info.st_ino)
     if key in _held_locks:
         lock.close()
         return
@@ -401,6 +406,20 @@ class IndexStore:
         self._pointer = os.path.join(self.root, "CURRENT")
         self._listed: Set[str] = set()  # image names saved indexes have listed
         _hold_directory(self.root)
+
+    def claim_writes(self) -> None:
+        """
+        Make this process the one that saves here.
+
+        Workers forked from a server that was already set up (gunicorn
+        --preload) share its lock but not its memory, so they would delete
+        each other's targets. The first one to write goes on; the rest are
+        refused.
+
+        Raises:
+            ValueError: if another worker writes here
+        """
+        _hold_directory(self.root, ".writer")
 
     def _current(self) -> Optional[str]:
         try:
@@ -640,7 +659,20 @@ def create_app(
                 headers={"Retry-After": str(max(1, math.ceil(lock_timeout)))},
             )
 
+    def claim_writes():
+        if store is not None:
+            try:
+                store.claim_writes()
+            except ValueError as e:
+                logger.error("%s", e)
+                raise HTTPException(
+                    status_code=503,
+                    detail="Another worker is writing to this server's index; "
+                    "run a single worker per index directory",
+                ) from None
+
     def index_and_save(image_array, image_id, jpeg_sigma):
+        claim_writes()
         path = None
         if store is not None:
             path = store.new_image_path()
@@ -664,6 +696,7 @@ def create_app(
         return count, list(engine.last_evicted)
 
     def remove_and_save(image_id):
+        claim_writes()
         removed = engine.remove_target(image_id)
         if removed and store is not None:
             store.save(engine)
