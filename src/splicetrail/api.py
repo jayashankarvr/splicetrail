@@ -490,7 +490,8 @@ class IndexStore:
                     f.write(name)
 
             _atomic_write(self._pointer, write_pointer)
-            self._seen = self._current()
+            # Not read back: a failure here would delete the snapshot now in use.
+            self._seen = os.path.join(directory, "engine")
         except BaseException:
             shutil.rmtree(directory, ignore_errors=True)
             raise
