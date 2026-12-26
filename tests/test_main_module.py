@@ -41,11 +41,13 @@ def test_match_import_error_does_not_suggest_a_missing_extra(monkeypatch, capsys
     assert "could not load the splicetrail CLI" in out.err
 
 
-@pytest.mark.parametrize("missing", ["fastapi", "uvicorn"])
+@pytest.mark.parametrize("missing", ["fastapi", "uvicorn", "multipart"])
 @pytest.mark.parametrize("module", ["splicetrail", "splicetrail.cli"])
 def test_serve_without_the_api_extra_says_what_to_install(module, missing):
+    # python-multipart is imported as python_multipart or, before 0.0.13, multipart.
+    names = ["python_multipart", "multipart"] if missing == "multipart" else [missing]
     script = (
-        f"import sys, runpy; sys.modules[{missing!r}] = None; "
+        f"import sys, runpy; sys.modules.update(dict.fromkeys({names!r})); "
         f"sys.argv = ['splicetrail', 'serve']; "
         + (
             "runpy.run_module('splicetrail', run_name='__main__')"

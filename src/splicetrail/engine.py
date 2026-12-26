@@ -1616,7 +1616,8 @@ class ForensicsEngine:
 
     @property
     def index_stride(self) -> int:
-        """Step between indexed patches; above 1 only in indexes saved by 0.4.0 or earlier."""
+        """Step between indexed patches; above 1 only in indexes first made by 0.4.0 or
+        earlier, which keep it when loaded and saved again."""
         return self._index_extractor.stride
 
     @classmethod
