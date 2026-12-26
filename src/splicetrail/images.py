@@ -52,7 +52,8 @@ def _fit_depth(grey: np.ndarray) -> np.ndarray:
     """
     peak = int(grey.max()) if grey.size else 0
     top = next(t for t in (2**bits - 1 for bits in (8, 10, 12, 14, 16)) if peak <= t)
-    return ((grey.astype(np.uint32) * 255 + top // 2) // top).astype(np.uint8)
+    scaled = (grey.astype(np.uint32) * 255 + top // 2) // top
+    return np.asarray(scaled.astype(np.uint8))
 
 
 def as_rgb(image: Image.Image, fit_depth: bool = True) -> np.ndarray:

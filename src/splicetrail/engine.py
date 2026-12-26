@@ -1190,11 +1190,23 @@ class ForensicsEngine:
             # A patch's nearest neighbours in its own image are mostly itself and
             # its slightly shifted copies; ask for more so real duplicates survive.
             k = 4 * k
-        hits = self.index.search(descriptors, k, only=target_ids)
-        valid = (hits.owner >= 0) & (hits.distances <= self.config.distance_threshold)
-        rows, cols = np.nonzero(valid)
-        owners = hits.owner[rows, cols]
-        tgt_all = hits.patch_idx[rows, cols]
+        while True:
+            hits = self.index.search(descriptors, k, only=target_ids)
+            valid = (hits.owner >= 0) & (
+                hits.distances <= self.config.distance_threshold
+            )
+            rows, cols = np.nonzero(valid)
+            owners = hits.owner[rows, cols]
+            tgt_all = hits.patch_idx[rows, cols]
+            targets = {
+                owner: self._load_target(hits.image_ids[owner], skipped)
+                for owner in np.unique(owners)
+            }
+            unusable = {hits.image_ids[o] for o, t in targets.items() if t is None}
+            if not unusable:
+                break
+            wanted = self._targets if target_ids is None else target_ids
+            target_ids = [t for t in wanted if t not in unusable]
 
         verified_per_target: Dict[str, int] = {}
         parts = []  # one dict of row arrays per verified chunk
@@ -1203,14 +1215,8 @@ class ForensicsEngine:
         src_unclipped = _unclipped(src_patches)
         src_pinned = _pinned_channels(src_patches).any(axis=(1, 2))
 
-        unusable = set()
-        for owner in np.unique(owners):
+        for owner, target in targets.items():
             image_id = hits.image_ids[owner]
-            target = self._load_target(image_id, skipped)
-            if target is None:
-                unusable.add(image_id)
-            if unusable:  # searching again below; only look for more of them
-                continue
             sel = owners == owner
             src_idx, tgt_idx = rows[sel], tgt_all[sel]
             noise = self._noise_model(image_id, jpeg_sigma)
@@ -1274,18 +1280,6 @@ class ForensicsEngine:
                 verified_per_target[image_id] = verified_per_target.get(
                     image_id, 0
                 ) + len(ok)
-
-        if unusable:
-            wanted = self._targets if target_ids is None else target_ids
-            return self._verified_candidates(
-                src_patches,
-                src_coords,
-                descriptors,
-                [t for t in wanted if t not in unusable],
-                jpeg_sigma,
-                mirror_width,
-                skipped,
-            )
 
         candidates = self._candidates_from(parts, hits.image_ids)
         return candidates, verified_per_target

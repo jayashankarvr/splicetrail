@@ -85,6 +85,32 @@ class TestBuildReport:
         # no image, no hashes
         assert "hashes" not in report["inputs"]["target"]
 
+    def test_sixteen_bit_hashes_agree_with_the_hash_command(self, tmp_path):
+        pytest.importorskip("pdqhash")
+        from click.testing import CliRunner
+        from PIL import Image
+        from scipy.ndimage import gaussian_filter
+        from splicetrail.cli import cli
+
+        grey = gaussian_filter(np.random.RandomState(0).rand(96, 96), 3)
+        grey = (grey - grey.min()) / (grey.max() - grey.min())
+        image = str(tmp_path / "ten_bit.png")
+        Image.fromarray((grey * 1023).astype(np.uint16)).save(image)
+        report, hashes = str(tmp_path / "report.json"), str(tmp_path / "hashes.json")
+        run = CliRunner().invoke
+        assert run(cli, ["match", image, image, "--json", report]).exit_code == 0
+        assert run(cli, ["hash", image, "--json", hashes]).exit_code == 0
+        with open(report) as f:
+            inputs = json.load(f)["inputs"]
+        with open(hashes) as f:
+            listed = json.load(f)["images"][0]["hashes"]
+        assert listed
+        for h in listed:
+            for side in ("source", "target"):
+                entry = inputs[side]["hashes"][h["algorithm"]]
+                assert entry["hash"] == h["hash"]
+                assert entry.get("quality") == h.get("quality")
+
     def test_report_survives_missing_hash_packages(self, monkeypatch):
         monkeypatch.setitem(sys.modules, "pdqhash", None)
         monkeypatch.setitem(sys.modules, "imagehash", None)
