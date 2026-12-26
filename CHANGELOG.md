@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-27
+
 ### Fixed
 - **16-bit files holding 8, 10 or 12-bit data** kept only a few grey levels when loaded, so copies in them were missed; 8 and 10-bit ones had stopped matching in 0.4.1. They're scaled by the bit depth they use. Re-index such images, and 14-bit ones, which an index made by 0.4.1 now skips. Hashes, also those in reports, still read them as full 16-bit.
 - The API could still delete a user's PNG from `SPLICETRAIL_INDEX_DIR/images` if it was named with 32 hex digits, like an MD5. The server's own images are now called `target-<id>.png`, and one with an old name is only deleted if a saved index listed it.

@@ -1,6 +1,6 @@
 """SpliceTrail - find where image regions were copied from"""
 
-__version__ = "0.4.1"
+__version__ = "0.4.2"
 
 from splicetrail.engine import ForensicsEngine, Config
 
