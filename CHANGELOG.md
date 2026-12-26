@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-26
+
 ### Fixed
 - **Rotated copies were missed depending on the order images were indexed in.** In rotation mode (and so `thorough`) one limit of 100 candidate regions was shared by every target, and the first textured images used it up. Each target has its own now.
 - **`target_ids` didn't limit the search.** Hits from other targets took the `k_neighbors` places first and were dropped afterwards, so in a large index a search for one target could find nothing. The nearest-neighbour search itself is limited now, which provenance profits from too.
