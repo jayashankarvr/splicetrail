@@ -45,6 +45,30 @@ jobs:
         if: matrix.python-version == '3.9'
         run: mypy --python-version 3.9 src/splicetrail
 
+  # The oldest versions pyproject.toml allows. Without this job nothing notices
+  # when the code starts to need a newer one. No hash extra: pdqhash is built
+  # from source and doesn't go with a numpy this old.
+  minimum-versions:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+
+      - name: Install the minimum dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install --only-binary numpy,scipy,scikit-learn,faiss-cpu,pillow \
+            -e ".[api]" pytest requests "httpx<0.28" \
+            numpy==1.20.0 scipy==1.7.0 scikit-learn==0.24.0 pillow==9.1.0 \
+            faiss-cpu==1.8.0 click==8.0.0 fastapi==0.93.0
+
+      - name: Run tests
+        run: pytest tests/ -q --tb=short
+
   lint:
     runs-on: ubuntu-24.04
     steps:

@@ -1,11 +1,14 @@
 """Tests for CLI parameter validation."""
 
+import json
+
 import click
 import numpy as np
 import pytest
 from click.testing import CliRunner
 from PIL import Image
 
+from splicetrail import Config, ForensicsEngine
 from splicetrail.cli import build_config, cli, validate_params
 
 
@@ -87,3 +90,21 @@ class TestFilesAreHandledSafely:
         assert (
             "among 4 image(s)" in result.output and "1 of 5 image(s)" in result.output
         )
+
+
+def test_search_warns_about_an_index_thinned_by_an_older_version(tmp_path):
+    pixels = np.random.RandomState(0).randint(3, 252, (60, 60, 3)).astype(np.uint8)
+    image, index = str(tmp_path / "a.png"), str(tmp_path / "idx")
+    Image.fromarray(pixels).save(image)
+    engine = ForensicsEngine(Config(stride=2))
+    engine.index_target(pixels, "a", image_path=image)
+    engine.save(index)
+    for args in (["search", image, index], ["scan", index, image]):
+        assert "Re-index" not in CliRunner().invoke(cli, args).output
+
+    # 0.4.0 thinned the index as well and didn't record a stride of its own.
+    state = json.loads((tmp_path / "idx.engine.json").read_text())
+    del state["index_stride"]
+    (tmp_path / "idx.engine.json").write_text(json.dumps(state))
+    for args in (["search", image, index], ["scan", index, image]):
+        assert "Re-index the images" in CliRunner().invoke(cli, args).output

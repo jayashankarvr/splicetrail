@@ -1,6 +1,9 @@
 """`python -m splicetrail` messages for commands that can't run."""
 
+import subprocess
 import sys
+
+import pytest
 
 from splicetrail import __main__ as entry
 
@@ -36,3 +39,23 @@ def test_match_import_error_does_not_suggest_a_missing_extra(monkeypatch, capsys
     out = capsys.readouterr()
     assert "splicetrail[cli]" not in out.out + out.err
     assert "could not load the splicetrail CLI" in out.err
+
+
+@pytest.mark.parametrize("missing", ["fastapi", "uvicorn"])
+@pytest.mark.parametrize("module", ["splicetrail", "splicetrail.cli"])
+def test_serve_without_the_api_extra_says_what_to_install(module, missing):
+    script = (
+        f"import sys, runpy; sys.modules[{missing!r}] = None; "
+        f"sys.argv = ['splicetrail', 'serve']; "
+        + (
+            "runpy.run_module('splicetrail', run_name='__main__')"
+            if module == "splicetrail"
+            else "from splicetrail.cli import main; main()"
+        )
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True
+    )
+    output = done.stdout + done.stderr
+    assert done.returncode == 1 and 'pip install "splicetrail[api]"' in output
+    assert "Traceback" not in output

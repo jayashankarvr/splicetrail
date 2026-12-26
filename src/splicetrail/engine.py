@@ -1614,6 +1614,11 @@ class ForensicsEngine:
         if self._rotated is not None:
             self._rotated.save(f"{path}.rotated", image_root=image_root)
 
+    @property
+    def index_stride(self) -> int:
+        """Step between indexed patches; above 1 only in indexes saved by 0.4.0 or earlier."""
+        return self._index_extractor.stride
+
     @classmethod
     def load(cls, path: str, **config_overrides) -> "ForensicsEngine":
         """

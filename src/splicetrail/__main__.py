@@ -60,11 +60,12 @@ For more options, use the splicetrail CLI:
         print("Press Ctrl+C to stop")
         try:
             from splicetrail.api import run_server
+            from splicetrail.exceptions import DependencyError
 
             try:
                 run_server(host=args.host, port=args.port)
-            except ValueError as e:
-                # a bad SPLICETRAIL_HASH_LIST
+            except (DependencyError, ValueError) as e:
+                # no uvicorn, a bad SPLICETRAIL_HASH_LIST, an index folder in use
                 print(f"Error: {e}")
                 return 1
         except KeyboardInterrupt:
