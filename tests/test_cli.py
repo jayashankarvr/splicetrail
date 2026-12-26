@@ -92,19 +92,23 @@ class TestFilesAreHandledSafely:
         )
 
 
-def test_search_warns_about_an_index_thinned_by_an_older_version(tmp_path):
+@pytest.mark.parametrize("thorough", [False, True])
+def test_search_warns_about_an_index_thinned_by_an_older_version(tmp_path, thorough):
     pixels = np.random.RandomState(0).randint(3, 252, (60, 60, 3)).astype(np.uint8)
     image, index = str(tmp_path / "a.png"), str(tmp_path / "idx")
     Image.fromarray(pixels).save(image)
-    engine = ForensicsEngine(Config(stride=2))
+    engine = ForensicsEngine(Config(stride=2, thorough=thorough))
     engine.index_target(pixels, "a", image_path=image)
     engine.save(index)
     for args in (["search", image, index], ["scan", index, image]):
         assert "Re-index" not in CliRunner().invoke(cli, args).output
 
     # 0.4.0 thinned the index as well and didn't record a stride of its own.
-    state = json.loads((tmp_path / "idx.engine.json").read_text())
-    del state["index_stride"]
-    (tmp_path / "idx.engine.json").write_text(json.dumps(state))
+    bundles = sorted(tmp_path.glob("idx*.engine.json"))
+    assert len(bundles) == (2 if thorough else 1)
+    for bundle in bundles:
+        state = json.loads(bundle.read_text())
+        del state["index_stride"]
+        bundle.write_text(json.dumps(state))
     for args in (["search", image, index], ["scan", index, image]):
         assert "Re-index the images" in CliRunner().invoke(cli, args).output

@@ -65,7 +65,7 @@ For more options, use the splicetrail CLI:
             try:
                 run_server(host=args.host, port=args.port)
             except (DependencyError, ValueError) as e:
-                # no uvicorn, a bad SPLICETRAIL_HASH_LIST, an index folder in use
+                # no uvicorn or python-multipart, a bad SPLICETRAIL_HASH_LIST, an index folder in use
                 print(f"Error: {e}")
                 return 1
         except KeyboardInterrupt:

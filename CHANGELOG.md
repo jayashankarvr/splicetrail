@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `match -o/--json/--html`, `hash --json` and `provenance --json/--dot` refuse to overwrite an input image.
 - One unreadable image no longer stops `hash`, `scan` or `provenance`. The rest are checked, the failures are listed (`failed` in the hash JSON) and the exit code is 1.
 - A PhotoDNA reply that arrives as HTTP 200 but whose `Status.Code` isn't 3000 was passed on as a verdict. It's an error now; in a batch, the other images are still checked.
-- `splicetrail serve` without the `api` extra crashed with a NameError instead of saying what to install.
+- `splicetrail serve` without the `api` extra, or without one of its packages, crashed with a traceback instead of saying what to install.
 - README: links to other files work on PyPI too.
 - README: the synthetic JPEG q85 benchmark row was from before the engine allowed for JPEG rounding error.
 

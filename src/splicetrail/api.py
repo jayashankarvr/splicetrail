@@ -1191,7 +1191,15 @@ def run_server(
 
         setup_logging("WARNING")
 
-    app = create_app(config, hash_list_path=hash_list_path)
+    try:
+        app = create_app(config, hash_list_path=hash_list_path)
+    except RuntimeError as e:
+        # FastAPI only looks for python-multipart when a route takes a file.
+        if "python-multipart" not in str(e):
+            raise
+        raise DependencyError(
+            'python-multipart required: pip install "splicetrail[api]"'
+        ) from e
     if not _is_loopback(host) and not os.environ.get("SPLICETRAIL_API_KEY"):
         logger.warning(
             "WARNING: serving on %s without SPLICETRAIL_API_KEY: anyone who can reach "
