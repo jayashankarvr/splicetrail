@@ -708,7 +708,11 @@ def hash_command(
                     f"  skipped {algo} hash: quality {quality} is below {min_quality}"
                 )
 
-    if json_output and (report or failed):
+    # A run with nothing but failures doesn't replace an earlier result.
+    keep = bool(json_output) and not report and os.path.exists(json_output)
+    if keep:
+        click.echo(f"{json_output} is from an earlier run and was left alone", err=True)
+    elif json_output and (report or failed):
 
         def hash_dict(h):
             return {

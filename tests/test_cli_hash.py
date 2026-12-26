@@ -230,6 +230,7 @@ def test_failed_run_leaves_json_output_alone(tmp_path):
     result = run(str(broken), "--algorithm", "pdq", "--json", str(out))
     assert result.exit_code != 0
     assert out.read_text() == "earlier result"
+    assert "was left alone" in result.output
 
 
 def test_json_parent_that_is_a_file_fails_early(tmp_path):
