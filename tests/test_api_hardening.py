@@ -482,6 +482,46 @@ def _persistent_app(monkeypatch, directory, **kwargs):
     return TestClient(create_app(), **kwargs)
 
 
+def test_index_dir_never_deletes_other_files(sample, tmp_path, monkeypatch):
+    ours = [
+        tmp_path / "images" / f"{'0' * 32}.png",
+        tmp_path / f"snap-{'0' * 32}" / "engine.index",
+    ]
+    others = [
+        tmp_path / "images" / "evidence1.png",
+        tmp_path / "images" / "notes.txt",
+        tmp_path / "snap-2024-evidence" / "photo.jpg",
+    ]
+    for path in ours + others:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x")
+    client = _persistent_app(monkeypatch, tmp_path)
+    r = client.post(
+        "/index", params={"image_id": "a"}, files={"file": _png(sample.donor)}
+    )
+    assert r.status_code == 200
+    assert client.delete("/targets/a").status_code == 200
+    assert all(p.read_text() == "x" for p in others)
+    assert not any(p.exists() for p in ours)  # leftovers of an earlier run
+
+
+def test_second_server_on_the_same_index_dir_is_refused(tmp_path, monkeypatch):
+    script = "from splicetrail.api import create_app; create_app()"
+    env = {**os.environ, "SPLICETRAIL_INDEX_DIR": str(tmp_path)}
+
+    def start():
+        return subprocess.run(
+            [sys.executable, "-c", script], env=env, capture_output=True, text=True
+        )
+
+    assert start().returncode == 0
+    assert start().returncode == 0  # the first one's lock went with it
+    _persistent_app(monkeypatch, tmp_path)
+    second = start()
+    assert second.returncode != 0
+    assert "in use by another SpliceTrail server" in second.stderr
+
+
 def test_index_survives_restart_and_delete_persists(sample, tmp_path, monkeypatch):
     first = _persistent_app(monkeypatch, tmp_path)
     r = first.post(

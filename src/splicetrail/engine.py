@@ -55,6 +55,7 @@ from splicetrail.extraction.orientation import (
     ring_samples,
 )
 from splicetrail.extraction.pyramid import ImagePyramid
+from splicetrail.images import as_rgb, load_image as load_image
 from splicetrail.jpeg import quantization_sigma
 from splicetrail.logging_config import get_logger
 from splicetrail.report import sha256_file
@@ -74,6 +75,8 @@ logger = get_logger("engine")
 # Regions are verified biggest-first; past this many, the rest are tiny clusters
 # that couldn't reach significance anyway.
 _MAX_REGIONS = 100
+# Channel values within one 8-bit level of either end count as clipped.
+_CLIP_LOW, _CLIP_HIGH = 1.0 / 255, 254.0 / 255
 # Pixel pairs used for one region-level color fit. Plenty for 12 parameters.
 _MAX_FIT_PIXELS = 20000
 _FIT_CHUNK = 20000
@@ -237,6 +240,9 @@ class Config:
             "SPLICETRAIL_PATCH_SIZE", 5, min_val=3, max_val=16
         )
     )
+    # Step between the questioned image's patches; larger is faster. Targets are
+    # always indexed at every pixel, or only copies whose shift is a multiple of
+    # the step would line up with them.
     stride: int = field(
         default_factory=lambda: _env_int("SPLICETRAIL_STRIDE", 1, min_val=1)
     )
@@ -513,6 +519,11 @@ class ForensicsEngine:
             stride=self.config.stride,
             entropy_threshold=self.config.entropy_threshold,
         )
+        self._index_extractor = PatchExtractor(
+            size=self.config.patch_size,
+            stride=1,
+            entropy_threshold=self.config.entropy_threshold,
+        )
         # Rotation mode describes rings around each patch centre instead of the
         # square (splicetrail.extraction.orientation).
         self.descriptor = (
@@ -625,7 +636,7 @@ class ForensicsEngine:
                 float(np.float32(lvl.scale)): lvl.image
                 for lvl in self.pyramid.build(image)
             }
-            pyr = self.pyramid.extract_patches(image, self.extractor)
+            pyr = self.pyramid.extract_patches(image, self._index_extractor)
             descriptors, keep = self.descriptor.compute_batch(pyr.patches)
             target = _Target(
                 shape=shape,
@@ -636,7 +647,7 @@ class ForensicsEngine:
                 scales=pyr.scales[keep],
             )
             return target, descriptors[keep]
-        _, coords, descriptors = self._extract(image)
+        _, coords, descriptors = self._extract(image, self._index_extractor)
         target = _Target(
             shape=shape,
             path=None,
@@ -681,12 +692,12 @@ class ForensicsEngine:
             out[sel] = windows[coords[:, 1], coords[:, 0], 0] / np.float32(255.0)
         return out
 
-    def _extract(self, image: np.ndarray):
+    def _extract(self, image: np.ndarray, extractor: PatchExtractor):
         """Patches, coords and descriptors at full resolution, flat patches removed.
 
         In rotation mode the "patches" are ring samples around each patch centre.
         """
-        col = self.extractor.extract(image)
+        col = extractor.extract(image)
         patches, coords = col.patches, col.coords
         if self.config.rotation_invariant:
             patches = ring_samples(image, coords, self.config.patch_size)
@@ -852,7 +863,9 @@ class ForensicsEngine:
     ) -> MatchResult:
         """One search pass. ``mirror_width``: the source was mirrored about an image this wide."""
         source_shape = (int(source_image.shape[0]), int(source_image.shape[1]))
-        src_patches, src_coords, descriptors = self._extract(source_image)
+        src_patches, src_coords, descriptors = self._extract(
+            source_image, self.extractor
+        )
 
         # Targets that can't be checked, with why: a missing file is known up
         # front; a changed or unreadable one only once its pixels are needed.
@@ -886,9 +899,7 @@ class ForensicsEngine:
         )
         matches = candidates.matches
 
-        searched = [
-            t for t in self._targets if target_ids is None or t in set(target_ids)
-        ]
+        searched = [t for t in self._targets if wanted is None or t in wanted]
         n_tests = self._count_tests(source_shape, len(src_patches), searched)
         regions: List[CoherentRegion] = []
         if self.config.coherence_enabled and matches:
@@ -900,6 +911,22 @@ class ForensicsEngine:
                 n_tests,
                 jpeg_sigma,
             )
+        n_rounds = 1
+        if any(r.significant for r in regions) and len(searched) > 1:
+            more, more_matches, n_rounds = self._search_remaining(
+                regions,
+                searched,
+                (src_patches, src_coords, descriptors),
+                n_tests,
+                jpeg_sigma,
+                mirror_width,
+                skipped,
+            )
+            if more:
+                matches = MatchList.concat([matches, *more_matches])
+                regions = sorted(
+                    regions + more, key=lambda r: (r.log10_nfa, -len(r.matches))
+                )
 
         best_match = None
         if regions:
@@ -923,11 +950,77 @@ class ForensicsEngine:
             coherent_regions=regions,
             stats={
                 **self._stats(len(src_patches), len(matches), regions),
-                "n_tests": n_tests,
+                "n_tests": n_tests * n_rounds,
                 "skipped_targets": _skipped_list(skipped),
             },
             localization=localization,
         )
+
+    def _search_remaining(
+        self, regions, searched, source, n_tests, jpeg_sigma, mirror_width, skipped
+    ):
+        """Look for the regions just found in the targets that didn't turn up yet.
+
+        Each patch keeps ``k_neighbors`` hits, so when a collection holds many
+        versions of one image they crowd each other out. Search the found
+        areas again without the targets already reported, until a round adds
+        none.
+
+        Every round is another try at the same hypotheses, so round r counts
+        r^2 times the tests: over all rounds that adds less than the first
+        search's own allowance.
+
+        Returns (new significant regions, their rounds' matches, rounds run).
+        """
+        src_patches, src_coords, descriptors = source
+        found = {r.image_id for r in regions if r.significant}
+        fresh = [r for r in regions if r.significant]
+        inside = np.zeros(len(src_coords), dtype=bool)
+        more: List[CoherentRegion] = []
+        more_matches = []
+        rounds = 1
+        while fresh:
+            left = [t for t in searched if t not in found]
+            if not left:
+                break
+            for r in fresh:
+                x, y, w, h = r.source_bbox
+                inside |= (
+                    (src_coords[:, 0] >= x)
+                    & (src_coords[:, 0] < x + w)
+                    & (src_coords[:, 1] >= y)
+                    & (src_coords[:, 1] < y + h)
+                )
+            patches, coords = src_patches[inside], src_coords[inside]
+            candidates, verified = self._verified_candidates(
+                patches,
+                coords,
+                descriptors[inside],
+                left,
+                jpeg_sigma,
+                mirror_width,
+                skipped=skipped,
+            )
+            rounds += 1
+            if not candidates.matches:
+                break
+            fresh = [
+                r
+                for r in self._significant_regions(
+                    candidates,
+                    patches,
+                    coords,
+                    verified,
+                    n_tests * rounds**2,
+                    jpeg_sigma,
+                )
+                if r.significant
+            ]
+            if fresh:
+                more += fresh
+                more_matches.append(candidates.matches)
+                found |= {r.image_id for r in fresh}
+        return more, more_matches, rounds
 
     def _heatmap(self, matches, regions, best_match) -> Optional[np.ndarray]:
         """Target heatmap of the best region, or of the best match's image when no region formed."""
@@ -980,7 +1073,9 @@ class ForensicsEngine:
         significant = [m for r in regions if r.significant for m in r.matches]
         plain = passes[0][0]
         stats = self._stats(plain.stats["source_patches"], len(matches), regions)
-        stats["n_tests"] = n_passes * plain.stats.get("n_tests", 0.0)
+        stats["n_tests"] = n_passes * max(
+            r.stats.get("n_tests", 0.0) for r, *_ in passes
+        )
         stats["skipped_targets"] = _merge_skipped(r.stats for r, *_ in passes)
         return MatchResult(
             matches=matches,
@@ -1031,6 +1126,16 @@ class ForensicsEngine:
             if not (r.mirrored and _halves_touch(r, engine._self_min_offset))
             and not _turns_onto_itself(r)
         ]
+        # After the filter: a symmetric object isn't evidence of a copy.
+        _accept_further_copies(
+            result.coherent_regions,
+            slack=2 * self.config.coherence_offset_tolerance + 3,
+        )
+        result.coherent_regions.sort(key=lambda r: (r.log10_nfa, -len(r.matches)))
+        result.stats.update(
+            coherent_regions=len(result.coherent_regions),
+            significant_regions=len(result.significant_regions),
+        )
         shape = image.shape[:2]
         both = np.zeros(shape, dtype=bool)
         for region in result.significant_regions:
@@ -1083,12 +1188,8 @@ class ForensicsEngine:
             # A patch's nearest neighbours in its own image are mostly itself and
             # its slightly shifted copies; ask for more so real duplicates survive.
             k = 4 * k
-        hits = self.index.search(descriptors, k)
+        hits = self.index.search(descriptors, k, only=target_ids)
         valid = (hits.owner >= 0) & (hits.distances <= self.config.distance_threshold)
-        if target_ids is not None:
-            wanted = set(target_ids)
-            allowed = np.array([i in wanted for i in hits.image_ids] + [False])
-            valid &= allowed[hits.owner]  # owner == -1 lands on the trailing False
         rows, cols = np.nonzero(valid)
         owners = hits.owner[rows, cols]
         tgt_all = hits.patch_idx[rows, cols]
@@ -1098,6 +1199,7 @@ class ForensicsEngine:
         # Per source patch, computed once rather than once per candidate.
         src_grey = luminance(src_patches).reshape(len(src_patches), -1)
         src_unclipped = _unclipped(src_patches)
+        src_pinned = _pinned_channels(src_patches).any(axis=(1, 2))
 
         for owner in np.unique(owners):
             image_id = hits.image_ids[owner]
@@ -1139,6 +1241,11 @@ class ForensicsEngine:
                     tgt_chunk = self._target_patches(target, t_chunk, angles)
                     free = 3  # and the angle
                 usable = src_unclipped[s_chunk] & _unclipped(tgt_chunk)
+                pinned = np.nonzero(src_pinned[s_chunk])[0]
+                if len(pinned):
+                    usable[pinned] = _usable_pixels(
+                        src_patches[s_chunk[pinned]], tgt_chunk[pinned]
+                    )
                 rss = fit_gain_offset_batch(
                     src_grey[s_chunk],
                     luminance(tgt_chunk).reshape(len(t_chunk), -1),
@@ -1334,7 +1441,9 @@ class ForensicsEngine:
             clusters = [
                 (offset, part, image_id, rotation)
                 for offset, rows, image_id, rotation in clusters
-                for part in _connected_parts(rows, src_xy[rows], cfg.patch_size)
+                for part in _connected_parts(
+                    rows, src_xy[rows], max(cfg.patch_size, cfg.stride)
+                )
                 if len(part) >= smallest
             ]
         clusters.sort(key=lambda c: len(c[1]), reverse=True)
@@ -1396,12 +1505,11 @@ class ForensicsEngine:
                 # A chance match must also agree on the angle.
                 p *= _ANGLE_TOLERANCE / np.pi
             if self._self_min_offset is not None:
-                p = max(
-                    p,
-                    self._competing_offset_rate(
-                        candidates, np.nonzero(in_box)[0], offset, image_id
-                    ),
+                region.support = (k / overlap, n / overlap, p)
+                region.rivals = self._competing_offsets(
+                    candidates, np.nonzero(in_box)[0], offset, image_id
                 )
+                p = max(p, float(region.rivals[:, 2].max(initial=0.0)))
             region.log10_nfa = log10_nfa(k / overlap, n / overlap, p, n_tests)
             region.max_log10_nfa = max_log10_nfa
             region.n_tests = n_tests
@@ -1410,42 +1518,42 @@ class ForensicsEngine:
         regions.sort(key=lambda r: (r.log10_nfa, -len(r.matches)))
         return regions
 
-    def _competing_offset_rate(
+    def _competing_offsets(
         self, candidates, box: np.ndarray, offset, image_id: str
-    ) -> float:
-        """Share of the region's patches that also agree on the best *other* offset.
+    ) -> np.ndarray:
+        """Other offsets the region's patches agree on, as rows of (dx, dy, share of patches).
 
         Within one image, texture repeats: brick, lattices, grass match
         themselves at several offsets, and a region test using the image-wide
         chance rate calls that a copy. A copy-move gives one dominant offset.
         So the chance rate for a region is at least the support its own patches
-        give some competing offset (outside a small neighbourhood of its own),
+        give the best competing offset (outside a small neighbourhood of its own),
         a region-level version of Lowe's ratio test. Only used for self-matching:
         it cut false regions on real photos ~100x there, while for two-image
         searches it cost recall and bought nothing.
         """
+        none = np.zeros((0, 3))
         if len(box) == 0:
-            return 0.0
+            return none
         tol = self.config.coherence_offset_tolerance
         offsets = candidates.offsets
         rows = np.nonzero(
             np.isin(candidates.src_idx, box) & (candidates.image_ids == image_id)
         )[0]
         if len(rows) == 0:
-            return 0.0
+            return none
         far = rows[np.abs(offsets[rows] - np.array(offset)).max(axis=1) > tol + 3]
         if len(far) == 0:
-            return 0.0
+            return none
         cell = 2 * tol + 1
-        keys = (offsets[far, 0] // cell) * 1_000_003 + (offsets[far, 1] // cell)
+        cells, which = np.unique(offsets[far] // cell, axis=0, return_inverse=True)
         # Count each source patch once per offset cell.
-        pairs = np.unique(
-            keys * (int(candidates.src_idx.max()) + 1) + candidates.src_idx[far]
+        n_src = int(candidates.src_idx.max()) + 1
+        pairs = np.unique(which.ravel() * n_src + candidates.src_idx[far])
+        support = np.bincount(pairs // n_src, minlength=len(cells))
+        return np.column_stack(
+            [cells * cell + tol, np.minimum(1.0, support / len(box))]
         )
-        _, support = np.unique(
-            pairs // (int(candidates.src_idx.max()) + 1), return_counts=True
-        )
-        return min(1.0, float(np.max(support)) / len(box))
 
     def _fit_region_transform(
         self, src: np.ndarray, tgt: np.ndarray, usable: np.ndarray
@@ -1489,6 +1597,7 @@ class ForensicsEngine:
             "version": _BUNDLE_VERSION,
             "config": self.config.to_dict(),
             "descriptor": type(self.descriptor).__name__,
+            "index_stride": self._index_extractor.stride,
             "targets": [
                 [
                     image_id,
@@ -1547,6 +1656,16 @@ class ForensicsEngine:
             raise IndexStoreError(
                 f"bundle was indexed with {saved}, this version uses "
                 f"{type(engine.descriptor).__name__} for that config; re-index the images"
+            )
+        # Up to 0.4.0 the stride thinned the index too; keep such a bundle's step
+        # so that its images still reload to the same patches.
+        engine._index_extractor.stride = int(
+            state.get("index_stride", engine.config.stride)
+        )
+        if engine._index_extractor.stride > 1:
+            logger.warning(
+                f"{path} was indexed with stride {engine._index_extractor.stride}, which "
+                f"misses most copies; re-index the images"
             )
         index = ANNIndex.load(path)
         if index.dim != engine.descriptor.dim:
@@ -1633,7 +1752,7 @@ class ForensicsEngine:
             )
         try:
             with Image.open(io.BytesIO(data)) as decoded:
-                pixels = np.array(decoded.convert("RGB"))
+                pixels = as_rgb(decoded)
             image = self._normalize_image(pixels)
         # PIL raises SyntaxError and struct.error for some truncated files too.
         except (
@@ -1814,25 +1933,83 @@ def _drop_duplicate_regions(
     copy. Counting it once matters for anything that counts regions: the
     report, provenance links, FDR across searches. A region is a duplicate
     when its source box overlaps a stronger region's on the same target by
-    more than ``overlap`` (intersection over union).
+    more than ``overlap`` (intersection over union) and their target boxes
+    meet; one source found at two places in the target is two copies.
     """
     kept: List[CoherentRegion] = []
     for region in sorted(regions, key=lambda r: (r.log10_nfa, -len(r.matches))):
-        x, y, w, h = region.source_bbox
         duplicate = False
         for other in kept:
             if other.image_id != region.image_id:
                 continue
-            ox, oy, ow, oh = other.source_bbox
-            ix = max(0, min(x + w, ox + ow) - max(x, ox))
-            iy = max(0, min(y + h, oy + oh) - max(y, oy))
-            inter = ix * iy
-            if inter and inter / float(w * h + ow * oh - inter) > overlap:
+            if (
+                _box_iou(region.source_bbox, other.source_bbox) > overlap
+                and _box_iou(region.target_bbox, other.target_bbox) > 0
+            ):
                 duplicate = True
                 break
         if not duplicate:
             kept.append(region)
     return kept
+
+
+def _box_iou(a, b) -> float:
+    """Intersection over union of two (x, y, w, h) boxes."""
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    inter = max(0, min(ax + aw, bx + bw) - max(ax, bx)) * max(
+        0, min(ay + ah, by + bh) - max(ay, by)
+    )
+    return float(inter / (aw * ah + bw * bh - inter))
+
+
+def _accept_further_copies(
+    regions: List[CoherentRegion], slack: float, overlap: float = 0.5
+) -> None:
+    """Score regions again without the competition from copies already found.
+
+    With copies A, B and C, the pairs A-B and A-C compete, and the ratio test
+    takes that for repeating texture. Only B-C faces no competition. Once B-C is
+    accepted, A-B and A-C are one finding seen twice, so neither counts against
+    the other any more. An offset that leads anywhere else still does, which
+    keeps real texture out. Repeats until nothing new is accepted.
+    """
+    accepted = [r for r in regions if r.significant]
+    waiting = [r for r in regions if not r.significant and r.support and r.n_tests]
+    while waiting:
+        # Known copies as (box, shift to the other copy), both ways round.
+        copies = [
+            (box, sign * np.asarray(r.offset, dtype=float))
+            for r in accepted
+            if not r.mirrored
+            for box, sign in ((r.source_bbox, 1), (r.target_bbox, -1))
+        ]
+        added = []
+        for r in waiting:
+            assert r.support and r.n_tests and r.rivals is not None
+            offset = np.asarray(r.offset, dtype=float)
+            known = [
+                offset + d
+                for box, d in copies
+                if _box_iou(box, r.target_bbox) > overlap
+            ]
+            if not r.mirrored:
+                known += [
+                    d for box, d in copies if _box_iou(box, r.source_bbox) > overlap
+                ]
+            if not known:
+                continue
+            distance = np.abs(r.rivals[:, None, :2] - np.array(known)).max(axis=2)
+            rate = r.rivals[distance.min(axis=1) > slack, 2].max(initial=0.0)
+            k, n, p = r.support
+            score = log10_nfa(k, n, max(p, float(rate)), r.n_tests)
+            if score < r.max_log10_nfa:
+                r.log10_nfa = score
+                added.append(r)
+        if not added:
+            return
+        accepted += added
+        waiting = [r for r in waiting if not r.significant]
 
 
 def _connected_parts(rows: np.ndarray, xy: np.ndarray, gap: int) -> List[np.ndarray]:
@@ -1900,7 +2077,15 @@ def _wrap_angle(angle):
 def _unclipped(patches: np.ndarray) -> np.ndarray:
     """(N, P) bool: pixels with no channel at 0 or 1 (one 8-bit level of slack either way)."""
     flat = patches.reshape(len(patches), -1, 3)
-    return np.asarray(((flat > 1.0 / 255) & (flat < 254.0 / 255)).all(axis=2))
+    return np.asarray(((flat > _CLIP_LOW) & (flat < _CLIP_HIGH)).all(axis=2))
+
+
+def _pinned_channels(patches: np.ndarray) -> np.ndarray:
+    """(N, 2, 3) bool: channels that sit at 0 (row 0) or at 1 (row 1) over the whole patch."""
+    flat = patches.reshape(len(patches), -1, 3)
+    return np.stack(
+        [flat.max(axis=1) <= _CLIP_LOW, flat.min(axis=1) >= _CLIP_HIGH], axis=1
+    )
 
 
 def _usable_pixels(source: np.ndarray, target: np.ndarray) -> np.ndarray:
@@ -1909,10 +2094,17 @@ def _usable_pixels(source: np.ndarray, target: np.ndarray) -> np.ndarray:
     A recolor that saturates breaks the affine model on exactly those pixels; a
     clipped source channel corrupts every predicted target channel, so the
     whole pixel pair goes.
+
+    A channel stuck at the same end over both whole patches (no blue at all, a
+    fully saturated sky) is the exception: it's constant on both sides, which
+    the model fits, and dropping its pixels would hide the patch altogether.
     """
-    return np.asarray(_unclipped(source) & _unclipped(target))
+    pinned = (_pinned_channels(source) & _pinned_channels(target)).any(axis=1)
 
+    def clipped(patches):
+        flat = patches.reshape(len(patches), -1, 3)
+        return (flat <= _CLIP_LOW) | (flat >= _CLIP_HIGH)
 
-def load_image(path: str) -> np.ndarray:
-    """Load image from file path as RGB numpy array."""
-    return np.array(Image.open(path).convert("RGB"))
+    return np.asarray(
+        (~(clipped(source) | clipped(target)) | pinned[:, None, :]).all(axis=2)
+    )

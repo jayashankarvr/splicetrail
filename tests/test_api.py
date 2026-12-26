@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from unittest import mock
 
+import numpy as np
 import pytest
 from PIL import Image
 
@@ -116,6 +117,26 @@ def test_hash_endpoint_with_list(tmp_path):
     assert r.status_code == 200
     (m,) = r.json()["matches"]
     assert m["id"] == "known-1" and m["distance"] == 0
+
+
+def test_hash_says_what_it_couldnt_compare(tmp_path):
+    pytest.importorskip("pdqhash")
+    pytest.importorskip("imagehash")
+    buffer = io.BytesIO()
+    Image.fromarray(np.full((64, 64, 3), 128, np.uint8)).save(buffer, "PNG")
+    listing = tmp_path / "known.csv"
+    listing.write_text(f"pdq,{'0' * 64},flat\n")
+    client = TestClient(create_app(hash_list_path=str(listing)))
+    r = client.post(
+        "/hash",
+        params={"algorithm": ["pdq", "phash"]},
+        files={"file": ("flat.png", buffer.getvalue(), "image/png")},
+    )
+    assert r.json()["matches"] == []
+    assert r.json()["not_compared"] == [
+        {"algorithm": "pdq", "reason": "low_quality"},
+        {"algorithm": "phash", "reason": "not_in_list"},
+    ]
 
 
 def test_hash_list_env_var(tmp_path, monkeypatch):

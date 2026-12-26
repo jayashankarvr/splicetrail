@@ -21,7 +21,7 @@ import tempfile
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Any, List, Tuple
+from typing import Any, Iterable, List, Optional, Tuple
 
 import numpy as np
 
@@ -150,14 +150,38 @@ class ANNIndex:
                     self._index.remove_ids(faiss.IDSelectorRange(start, start + count))
             return True
 
-    def search(self, queries: np.ndarray, k: int) -> SearchHits:
+    def _params(self, only: Iterable[str]) -> Tuple[Any, int]:
+        """FAISS search parameters limited to these images, and their vector count."""
+        member = np.zeros(self._next_id, dtype=bool)
+        for image_id in only:
+            start, count = self._ranges.get(image_id, (0, 0))
+            member[start : start + count] = True
+        bitmap = np.packbits(member, bitorder="little")
+        selector = faiss.IDSelectorBitmap(bitmap)
+        if self.kind == "ivfpq" and self._trained:
+            params = faiss.SearchParametersIVF(sel=selector, nprobe=self.nprobe)
+        else:
+            params = faiss.SearchParameters(sel=selector)
+        return params, int(member.sum())
+
+    def search(
+        self, queries: np.ndarray, k: int, only: Optional[Iterable[str]] = None
+    ) -> SearchHits:
+        """The ``k`` nearest patches of every query, among the images in ``only`` (default: all).
+
+        ``only`` limits the search itself. Dropping other images' hits afterwards
+        would let them use up the ``k`` places first.
+        """
         with self._lock:
             queries = np.ascontiguousarray(queries, dtype=np.float32).reshape(
                 -1, self.dim
             )
             n = len(queries)
             image_ids = list(self._ranges)
-            k = min(k, self._index.ntotal)
+            params, available = (
+                (None, self._index.ntotal) if only is None else self._params(only)
+            )
+            k = min(k, available)
             if n == 0 or k == 0:
                 empty_f = np.zeros((n, 0), dtype=np.float32)
                 empty_i = np.zeros((n, 0), dtype=np.int64)
@@ -168,7 +192,7 @@ class ANNIndex:
             for start in range(0, n, _SEARCH_CHUNK):
                 stop = min(start + _SEARCH_CHUNK, n)
                 distances[start:stop], ids[start:stop] = self._index.search(
-                    queries[start:stop], k
+                    queries[start:stop], k, params=params
                 )
 
             owner, patch_idx = self._resolve(ids, image_ids)

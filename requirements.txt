@@ -5,7 +5,7 @@ pillow>=9.1.0
 scikit-learn>=0.24.0
 
 # Search
-faiss-cpu>=1.7.0
+faiss-cpu>=1.7.4
 
 # CLI
 click>=8.0.0

@@ -260,3 +260,28 @@ def test_missing_requests_is_a_clear_error(monkeypatch):
     monkeypatch.setattr(photodna, "requests", None)
     with pytest.raises(PhotoDnaError, match="requests package"):
         photodna.PhotoDnaClient(key=KEY)
+
+
+@pytest.mark.parametrize("code", [3206, "3206"])
+def test_error_status_inside_a_200_isnt_a_verdict(code):
+    body = {"Status": {"Code": code, "Description": KEY}, "IsMatch": False}
+    client = PhotoDnaClient(key=KEY, endpoint=ENDPOINT)
+    with patch("requests.post", return_value=response(json_body=body)):
+        with pytest.raises(PhotoDnaError) as exc:
+            client.match(b"img")
+    assert "didn't check the image" in str(exc.value)
+    assert KEY not in str(exc.value)
+
+
+def test_unchecked_image_doesnt_stop_the_batch(monkeypatch):
+    monkeypatch.setenv("SPLICETRAIL_PHOTODNA_KEY", KEY)
+    replies = [
+        response(json_body={"Status": {"Code": 3206}}),
+        response(json_body={"Status": {"Code": 3000}, "IsMatch": False}),
+    ]
+    images = [str(IMAGE), str(IMAGE.parent / "bridge-2-rotate-90.jpg")]
+    with patch("requests.post", side_effect=replies) as post:
+        result = CliRunner().invoke(cli, ["hash", *images, "-a", "photodna"])
+    assert post.call_count == 2
+    assert result.exit_code == 1 and '"IsMatch": false' in result.output
+    assert "status code 3206" in result.output

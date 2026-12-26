@@ -138,7 +138,7 @@ from splicetrail import ForensicsEngine, Config
 
 config = Config(
     patch_size=6,            # 3-16; 5 is the benchmarked default
-    stride=2,                # skip positions for speed
+    stride=2,                # check every 2nd position of the questioned image: faster
     noise_sigma=0.03,        # expected noise; raise for heavily compressed images
     max_nfa=0.01,            # stricter significance
     pyramid_enabled=False,   # index targets at full size only (faster)
@@ -375,7 +375,7 @@ Server settings (engine settings are under [Environment Variables](#environment-
 | Variable | Default | Effect |
 |---|---|---|
 | `SPLICETRAIL_API_KEY` | unset: no authentication | Require `X-API-Key` on every endpoint but the two probes (401 otherwise) |
-| `SPLICETRAIL_INDEX_DIR` | unset: in memory, lost on restart | Load the index from this directory at startup and save it after every index and delete; indexed images are kept there as PNGs |
+| `SPLICETRAIL_INDEX_DIR` | unset: in memory, lost on restart | Load the index from this directory at startup and save it after every index and delete; indexed images are kept there as PNGs. One server process per directory; a second one refuses to start |
 | `SPLICETRAIL_MAX_TARGETS` | 1000 | Past this many targets, the oldest is evicted |
 | `SPLICETRAIL_MAX_IMAGE_PIXELS` | 500000 | Larger `/index` and `/match` uploads get 413 |
 | `SPLICETRAIL_LOCK_TIMEOUT` | 30 | Seconds a request waits for the engine before 503 |
@@ -433,7 +433,7 @@ Configure SpliceTrail via environment variables:
 
 ```bash
 export SPLICETRAIL_PATCH_SIZE=5             # Patch size (3-16)
-export SPLICETRAIL_STRIDE=1                 # Patch stride
+export SPLICETRAIL_STRIDE=1                 # Step between the questioned image's patches
 export SPLICETRAIL_K_NEIGHBORS=8            # Nearest neighbours per source patch
 export SPLICETRAIL_DISTANCE_THRESHOLD=0.5   # Max squared descriptor distance
 export SPLICETRAIL_MIN_PROBABILITY=0.01     # Per-patch fit p-value floor
@@ -587,6 +587,11 @@ A list can also leave out the algorithm column (`hash,id`, or one bare hash
 per line) if you name its algorithm with a single `--algorithm`, e.g.
 `splicetrail hash photo.jpg -a pdq --against pdq-list.txt`.
 
+"no match" is only printed for hashes that were compared. If the list has none
+of an algorithm, that is said instead, and a list with no hashes at all is
+refused. An image that can't be read doesn't stop the rest: it's listed at the
+end (and under `failed` in the JSON), and the exit code is 1.
+
 In Python, `splicetrail.hashing.hash_image`, `load_hash_list` and `match_hashes` do
 the same (`load_hash_list(path, algorithm="pdq")` for lists without an
 algorithm column). On the server, `POST /hash` does the same (see
@@ -654,7 +659,9 @@ whole images.
 - PhotoDNA needs a licence from Microsoft and a PhotoDNA Cloud Service key in
   `SPLICETRAIL_PHOTODNA_KEY`. Using it sends the image to Microsoft. SpliceTrail never
   does that unless `photodna` is asked for by name, and the report never uses
-  it. The PhotoDNA client is tested only against a mocked service.
+  it. A reply whose own status code reports a problem counts as an image that
+  wasn't checked, not as a verdict. The PhotoDNA client is tested only against a
+  mocked service.
 
 ## How it works
 
@@ -724,12 +731,14 @@ clean pairs; `python -m splicetrail.bench.runner --n 20 --negatives 20`, plus
 | | IoU | Precision | Recall | Detection AUC | s / image |
 |---|---|---|---|---|---|
 | SpliceTrail, uncompressed | 0.85 | 0.95 | 0.89 | 0.96 | 0.6 |
-| SpliceTrail, JPEG q85 | 0.78 | 0.97 | 0.81 | 0.95 | 0.6 |
+| SpliceTrail, JPEG q85 | 0.52 | 0.59 | 0.85 | 1.00 | 0.6 |
 | RootSIFT + RANSAC, uncompressed | 0.00 | 0.70 | 0.00 | 0.75 | 0.1 |
 
-The clean pairs contain hard-edged disks, and two disks of the same radius are
+The images are full of hard-edged disks, and two disks of the same radius are
 pixel-identical, so some "false" detections there are real matches (see the
-note above). Synthetic data is a sanity check, not a substitute for a real forensic
+note above). At q85 the engine allows for JPEG's rounding error and matches
+more of them, which is what brings the precision down; on 14 photo splices
+at the same quality no region landed beside the splice. Synthetic data is a sanity check, not a substitute for a real forensic
 dataset.
 
 **CASIA v2** (real cross-image splices with their actual donor images; 40

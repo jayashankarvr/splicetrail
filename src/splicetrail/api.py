@@ -2,12 +2,14 @@
 
 import io
 import base64
+import errno
 import hmac
 import ipaddress
 import json
 import logging
 import math
 import os
+import re
 import shutil
 import threading
 import time
@@ -32,6 +34,7 @@ except ImportError:
 from splicetrail import ForensicsEngine, Config, __version__
 from splicetrail.engine import _env_float, _env_int
 from splicetrail.exceptions import DependencyError, ImageError, TargetExistsError
+from splicetrail.images import as_rgb
 from splicetrail.jpeg import sigma_from_tables
 from splicetrail.report import region_offset
 
@@ -184,8 +187,7 @@ def decode_image(
             if image.format == "JPEG"
             else 0.0
         )
-        image_rgb = image.convert("RGB")
-        return np.array(image_rgb), jpeg_sigma
+        return as_rgb(image), jpeg_sigma
 
     except HTTPException:
         raise
@@ -320,6 +322,54 @@ async def _send_json(send, status: int, body: Dict[str, Any], headers=()) -> Non
     await send({"type": "http.response.body", "body": payload})
 
 
+# Our own file names; nothing else in the index directory is ever deleted.
+_SNAPSHOT_NAME = re.compile(r"snap-[0-9a-f]{32}")
+_IMAGE_NAME = re.compile(r"[0-9a-f]{32}\.png")
+
+# Lock files this process holds, by (device, inode) so that a directory that was
+# moved is still the same one. Kept open until the process ends, which is when
+# the OS lets go of them.
+_held_locks: Dict[Tuple[int, int], Any] = {}
+
+
+def _hold_directory(root: str) -> None:
+    """
+    Claim an index directory for this process.
+
+    Each process keeps the whole index in memory and writes all of it, so two
+    of them on one directory would delete each other's targets.
+
+    Raises:
+        ValueError: if another process holds it
+    """
+    lock = open(os.path.join(root, ".lock"), "a+")
+    info = os.fstat(lock.fileno())
+    key = (info.st_dev, info.st_ino)
+    if key in _held_locks:
+        lock.close()
+        return
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined,unused-ignore]
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as e:
+        if e.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+            lock.close()
+            raise ValueError(
+                f"{root} is in use by another SpliceTrail server. Run one worker per "
+                "index directory, or give each its own SPLICETRAIL_INDEX_DIR"
+            ) from None
+        # Some network file systems have no locks at all.
+        logger.warning("can't lock %s (%s); don't share it between servers", root, e)
+    _held_locks[key] = lock
+
+
 class IndexStore:
     """
     Engine state kept under one directory (SPLICETRAIL_INDEX_DIR).
@@ -327,6 +377,7 @@ class IndexStore:
     Layout: ``snap-<id>/engine.*`` bundles written by ForensicsEngine.save,
     ``CURRENT`` naming the live snapshot, and ``images/`` holding a lossless
     PNG of every indexed target (a loaded bundle re-reads patches from there).
+    One process at a time may use a directory; see _hold_directory.
 
     A save writes a whole new snapshot, then swaps ``CURRENT`` with os.replace,
     then deletes older snapshots and unreferenced images. A crash at any point
@@ -345,6 +396,7 @@ class IndexStore:
             if not os.access(directory, os.W_OK | os.X_OK):
                 raise ValueError(_unwritable(directory, "permission denied"))
         self._pointer = os.path.join(self.root, "CURRENT")
+        _hold_directory(self.root)
 
     def _current(self) -> Optional[str]:
         try:
@@ -402,7 +454,7 @@ class IndexStore:
 
     def _prune(self, keep: str, engine: ForensicsEngine) -> None:
         for entry in os.listdir(self.root):
-            if entry.startswith("snap-") and entry != keep:
+            if _SNAPSHOT_NAME.fullmatch(entry) and entry != keep:
                 shutil.rmtree(os.path.join(self.root, entry), ignore_errors=True)
         # By file name, not full path: a file any target names is never
         # deleted, wherever that target thinks the directory is.
@@ -413,7 +465,7 @@ class IndexStore:
         }
         for entry in os.listdir(self.images):
             path = os.path.join(self.images, entry)
-            if entry not in live:
+            if _IMAGE_NAME.fullmatch(entry) and entry not in live:
                 try:
                     os.remove(path)
                 except OSError:
@@ -1022,6 +1074,14 @@ def create_app(
                     "variant": m.variant,
                 }
                 for m in report.matches
+            ]
+            # An empty "matches" clears the image only if both of these are empty.
+            body["not_compared"] = [
+                {"algorithm": name, "reason": "low_quality"}
+                for name in sorted({h.algorithm for h in report.skipped_low_quality})
+            ] + [
+                {"algorithm": name, "reason": "not_in_list"}
+                for name in report.not_in_list
             ]
 
         if client is not None:
