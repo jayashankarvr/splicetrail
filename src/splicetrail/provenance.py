@@ -104,7 +104,10 @@ def to_dot(links: Iterable[Link], names: Optional[Dict[str, str]] = None) -> str
         label = f"{len(link.regions)} region{'s' if len(link.regions) > 1 else ''}, NFA 1e{link.log10_nfa:.0f}"
         if is_candidate_nfa(link.log10_nfa):
             label += " (candidate)"
-        a, b = (names.get(x, x).replace('"', "'") for x in (link.a, link.b))
+        a, b = (
+            names.get(x, x).replace("\\", "\\\\").replace('"', "'")
+            for x in (link.a, link.b)
+        )
         lines.append(f'  "{a}" -- "{b}" [label="{label}"];')
     caveat = "\\n".join(textwrap.wrap(result_caveat(len(lines) > 2), 80))
     lines += ["  labelloc=b;", f'  label="{caveat}";', "}"]

@@ -159,7 +159,7 @@ def _pixels_to_hash(path: Optional[str], image: Optional[np.ndarray]):
         with open(path, "rb") as f, Image.open(f) as opened:  # as in load_image
             if opened.mode.startswith(("I", "F")):
                 pixels = as_rgb(opened, fit_depth=False)
-                if pixels.shape == image.shape:
+                if pixels.shape[:2] == image.shape[:2]:
                     return pixels
     except Exception as e:
         log.warning("Hashing the given pixels, can't read %s again: %s", path, e)

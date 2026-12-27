@@ -22,8 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `SPLICETRAIL_INDEX_DIR`, a delete that couldn't be saved, or an `/index` that failed after evicting targets to make room, left those targets out of memory though they were still saved, and the next save lost them for good. They're put back. If the saved index can't be read at that moment, matching goes on without them and writes answer 503 until it can.
 - An `/index` that couldn't be saved left its image file in `SPLICETRAIL_INDEX_DIR/images`, so retries filled a full disk further.
 - A save that worked was answered with 500 when cleaning up the older files failed. It's a warning in the log now.
-- **Uncompressed greyscale, RGBA and CMYK TIFFs with a rotation tag** were scrambled when read with Pillow 13, and 16-bit ones with Pillow 9. Re-index such images.
-- When indexing an image failed at the last step, for example when memory ran out, its id couldn't be used again until a restart: `/index` said it existed, a delete said it didn't.
+- **TIFFs with a rotation tag that turns them by 90 degrees** could be scrambled: with Pillow 13 uncompressed greyscale, palette, RGBA and CMYK ones, with Pillow 9 16-bit, 32-bit and float greyscale ones. Re-index such images.
+- When indexing an image failed at the last step, for example when memory ran out, its id couldn't be used again: `/index` said it existed, a delete said it didn't.
+- `splicetrail provenance --dot` wrote a broken graph for file names with a backslash.
 - A `/match` waiting for a delete to finish checked its `target_ids` too early. It checks them when its turn comes, so an unknown id is also answered only then.
 
 ### Changed

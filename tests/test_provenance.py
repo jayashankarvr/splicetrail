@@ -55,3 +55,4 @@ def test_dot_graph_carries_the_caveat_and_marks_candidates():
     assert ["candidate" in e for e in edges] == [False, True]
     assert caption(dot) == MATCH_CAVEAT
     assert caption(to_dot([])) == NO_MATCH_CAVEAT
+    assert r'"x\\" -- "y"' in to_dot([link("x\\", "y", -20.0)])

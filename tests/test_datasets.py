@@ -115,6 +115,17 @@ class TestManifest:
         assert [s.label for s in samples] == [1, 0]
         assert samples[0].mask.sum() == 64 and not samples[1].mask.any()
 
+    def test_manifest_turns_a_rotated_tiff_mask(self, tmp_path):
+        Image.fromarray(_texture(0, (60, 40))).save(tmp_path / "t.png")
+        stored = np.zeros((40, 60), np.uint8)
+        stored[5:15, 20:40] = 255
+        Image.fromarray(stored).save(tmp_path / "m.tif", tiffinfo={0x0112: 6})
+        (tmp_path / "set.csv").write_text(
+            "donor,tampered,mask,label\nt.png,t.png,m.tif,1\n"
+        )
+        (sample,) = manifest(str(tmp_path / "set.csv"))
+        np.testing.assert_array_equal(sample.mask, np.rot90(stored, -1) > 0)
+
 
 def _fake_coverage(root, n=2):
     """COVERAGE layout: N.tif original, Nt.tif with a region copied within the image."""

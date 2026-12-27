@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import List, Optional, Sequence, Tuple, Union
 
 import numpy as np
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 
 # What a folder scan picks up; the REST API accepts the same formats.
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp")
@@ -118,8 +118,15 @@ def load_with_rotation(
     """``load_image`` plus the file's ``rotation_tag``."""
     # Not Image.open(path): given a name, Pillow 13 maps uncompressed TIFFs into
     # memory and scrambles the ones with a rotation tag.
-    with open(path, "rb") as f, Image.open(f) as image:
-        return as_rgb(image, fit_depth), rotation_tag(image)
+    with open(path, "rb") as f:
+        try:
+            image = Image.open(f)
+        except UnidentifiedImageError:  # its message names the file object
+            raise UnidentifiedImageError(
+                f"cannot identify image file {str(path)!r}"
+            ) from None
+        with image:
+            return as_rgb(image, fit_depth), rotation_tag(image)
 
 
 def rotation_tag(image: Image.Image) -> Optional[int]:

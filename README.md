@@ -129,8 +129,8 @@ assumption, and unrelated images holding them can get a very low value (see
 [Known limits](#known-limits)). Regions are reported as significant when
 NFA < 1 (`Config.max_nfa`); those above 10^-3 are only candidates
 (`region.candidate`). `scan` and `provenance` select regions by false discovery
-rate instead, which can let in one with an NFA above 1; those are marked as
-candidates too.
+rate instead, which can let in one with an NFA above 1; their
+output marks those as candidates too.
 
 Individual `Match` objects carry a `probability`, which is a per-patch
 chi-square goodness-of-fit p-value. It's a pre-filter, not evidence on its own:

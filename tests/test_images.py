@@ -140,3 +140,10 @@ def test_rotated_tiff_is_read_turned(tmp_path, mode):
     np.testing.assert_array_equal(
         _pixels_to_hash(turned, pixels), load_image(plain, fit_depth=False)
     )
+
+
+def test_unreadable_file_is_named_in_the_error(tmp_path):
+    path = tmp_path / "notes.png"
+    path.write_text("not an image")
+    with pytest.raises(OSError, match="cannot identify image file '.*notes.png'"):
+        load_image(str(path))
