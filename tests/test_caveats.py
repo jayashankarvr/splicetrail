@@ -222,6 +222,9 @@ class TestRepeatedContent:
         weak, good = _region(-8.0, rival=2.0), _region(-7.0, rival=-5.0)
         only, both = Link("a", "b", [weak]), Link("a", "c", [weak, good])
         assert [x["repeated"] for x in to_dict([only, both])] == [True, False]
+        # The FDR can add a region that isn't significant by itself.
+        assert Link("a", "b", [weak, _region(0.1, rival=5.0)]).repeated
+        assert not Link("a", "b", [_region(0.1, rival=5.0)]).repeated
         dot = to_dot(iter([only, both]))
         assert dot.count(REPEATED_LABEL) == 1
         assert dot.count('"') % 2 == 0  # the caveat's quotes don't end the label

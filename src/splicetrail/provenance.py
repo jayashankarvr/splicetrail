@@ -40,8 +40,20 @@ class Link:
 
     @property
     def repeated(self) -> bool:
-        """No region here stands out from the other places its content fits."""
-        return all(r.repeated for r in self.regions)
+        """Content that fits elsewhere too, and no significant region that stands out."""
+        return any(r.repeated for r in self.regions) and not any(
+            _stands_out(r) for r in self.regions
+        )
+
+
+def _stands_out(region: CoherentRegion) -> bool:
+    return region.significant and not region.repeated
+
+
+def _strength(regions: List[CoherentRegion]) -> Tuple[bool, float]:
+    """Sort key: regions that stand out first, then the lowest NFA."""
+    kept = [r for r in regions if _stands_out(r)]
+    return not kept, min(cast(float, r.log10_nfa) for r in kept or regions)
 
 
 def build_provenance(
@@ -83,22 +95,25 @@ def build_provenance(
             for region in result.coherent_regions:
                 owners[id(region)] = image_id
 
-    links: Dict[Tuple[str, str], Link] = {}
+    found: Dict[Tuple[str, str], List[CoherentRegion]] = {}
     for region in fdr_select(results, q=fdr):
         a = owners[id(region)]
         b = (
             region.image_id if region.image_id in images else a
         )  # match_self names its target "self"
-        key = (a, b) if a <= b else (b, a)
-        link = links.get(key)
-        # Both directions of a pair usually find the same region; keep one per pair direction.
-        if link is None:
-            links[key] = Link(a=a, b=b, regions=[region])
-        elif (link.a, link.b) == (a, b):
-            link.regions.append(region)
-        elif region.log10_nfa < link.log10_nfa:
-            links[key] = Link(a=a, b=b, regions=[region])
-    return sorted(links.values(), key=lambda link: link.log10_nfa)
+        found.setdefault((a, b), []).append(region)
+
+    # Both directions of a pair usually find the same region, so keep one. They can
+    # differ in ``repeated``: a piece pasted twice fits two places in the edited
+    # image, but each paste fits only one place in the donor.
+    links = [
+        Link(a=a, b=b, regions=regions)
+        for (a, b), regions in found.items()
+        if a == b
+        or (b, a) not in found
+        or (_strength(regions), a) < (_strength(found[b, a]), b)
+    ]
+    return sorted(links, key=lambda link: link.log10_nfa)
 
 
 def to_dot(links: Iterable[Link], names: Optional[Dict[str, str]] = None) -> str:

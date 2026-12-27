@@ -133,8 +133,10 @@ rate instead, which can let in one with an NFA above 1; their
 output marks those as candidates too.
 
 `region.repeated` marks significant regions whose content fits another place in
-the same target about as well, as text, blurred areas and textures do. Their NFA
-shows nothing, so outputs call them "repeated, printed or smooth content, not
+the same target about as well, as text, blurred areas and textures do. So does a
+piece that was pasted into the target more than once; searching the other way
+round, from the edited image to the donor, doesn't have that problem, and
+`provenance` does both. Their NFA shows nothing, so outputs call them "repeated, printed or smooth content, not
 judged" but never leave them out. `region.rival_log10_nfa` is the score behind
 it: the NFA again, with the chance rate raised to the share of the region's
 patches that agree on the best competing place. To act only on regions that pass
@@ -734,7 +736,9 @@ geometric distortion.
   covers all 20 unrelated text pairs and all 20 blurred pairs that match in the
   `lookalikes` benchmark. Two images of the same regular pattern can still pass
   unmarked. The mark also falls on real copies of such content: 14 of
-  99 copies found between real photos (JPEG quality 75) got it.
+  99 copies found between real photos (JPEG quality 75) got it, and 2 of the 17
+  forgeries found in the CASIA v2 sample below. A piece pasted into the
+  indexed image more than once gets it too, whatever it shows.
   Look at both regions before concluding.
 - **Finding nothing doesn't show that nothing was copied.** Small, flat, heavily
   compressed, resized and turned copies are missed more often, and sometimes

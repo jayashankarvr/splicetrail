@@ -2,7 +2,7 @@
 
 import numpy as np
 from splicetrail import ForensicsEngine, Config
-from splicetrail.report import result_caveat
+from splicetrail.report import REPEATED_LABEL, result_caveats
 
 
 def create_test_image(width: int, height: int, seed: int = 42) -> np.ndarray:
@@ -41,12 +41,13 @@ def main():
         print(f"  Source bbox (x, y, w, h): {region.source_bbox}")
         print(f"  Target bbox (x, y, w, h): {region.target_bbox}")
         print(f"  Patches agreeing: {len(region.matches)}")
-        print(
-            f"  log10 NFA: {region.log10_nfa:.1f}{' (candidate)' if region.candidate else ''}"
-        )
+        mark = " (candidate)" if region.candidate else ""
+        if region.repeated:
+            mark = f" ({REPEATED_LABEL})"
+        print(f"  log10 NFA: {region.log10_nfa:.1f}{mark}")
     if not result.significant_regions:
         print("\nNo significant matching region found.")
-    print(f"\n{result_caveat(bool(result.significant_regions))}")
+    print("\n" + "\n".join(result_caveats(result.significant_regions)))
 
 
 if __name__ == "__main__":

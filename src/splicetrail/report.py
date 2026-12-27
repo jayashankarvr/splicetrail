@@ -50,8 +50,8 @@ NO_MATCH_CAVEAT = (
 )
 REPEATED_CAVEAT = (
     'Regions marked "not judged" hold repeated, printed or smooth content that fits '
-    "another place in the matched image about as well. They can be copies, but their "
-    "NFA doesn't show it."
+    "another place in the matched image about as well, or a piece that was pasted "
+    "there more than once. They can be copies, but their NFA doesn't show it."
 )
 # Follows such a region's NFA wherever that is shown.
 REPEATED_LABEL = "repeated, printed or smooth content, not judged"

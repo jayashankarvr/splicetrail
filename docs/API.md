@@ -548,7 +548,8 @@ curl -X POST "http://localhost:8000/match?target_ids=suspect_photo_001,suspect_p
     of the region's patches that agree on the best competing place in the target
   - `repeated`: significant, but `rival_log10_nfa` isn't below `log10(max_nfa)`.
     The region holds repeated, printed or smooth content that fits elsewhere about
-    as well, so its NFA doesn't show a copy. `detected` still counts it; to act
+    as well, or a piece pasted into the target more than once, so its NFA doesn't
+    show a copy. `detected` still counts it; to act
     only on regions that pass both, check for one with `significant` and not
     `repeated`
   - `confidence`: Ranking heuristic (mean fit p-value x log2 size)

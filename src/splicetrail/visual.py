@@ -204,6 +204,6 @@ th, td {{ text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--lin
 <p class="foot">Settings: {html.escape(config)}. The chance estimate (NFA) is how many regions at
 least this good a search would turn up if chance matches were spread evenly over the images. Text, repeating patterns
 and blurred or smooth areas aren't, so it can be far too low there. A candidate is a region with an NFA above
-10<sup>-3</sup>.</p>
+10<sup>-3</sup>. One marked "not judged" fits another place in the target about as well.</p>
 </body></html>
 """

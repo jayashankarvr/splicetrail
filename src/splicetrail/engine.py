@@ -1605,22 +1605,28 @@ class ForensicsEngine:
         if len(box) == 0:
             return none
         tol = self.config.coherence_offset_tolerance
-        offsets = candidates.offsets
         rows = np.nonzero(
             np.isin(candidates.src_idx, box) & (candidates.image_ids == image_id)
         )[0]
         if len(rows) == 0:
             return none
         if region is None:
-            distance = np.abs(offsets[rows] - np.array(offset)).max(axis=1)
+            distance = np.abs(candidates.offsets[rows] - np.array(offset)).max(axis=1)
             far = rows[distance > tol + 3]
         else:
             far = rows[self._lands_elsewhere(candidates.matches, rows, region)]
         if len(far) == 0:
             return none
+        offsets = candidates.offsets[far]
+        if region is not None and self.config.rotation_invariant:
+            # Turned content has a different offset at every patch. Another place
+            # it fits is turned about the same way, so take the turn out first.
+            centres = candidates.matches.src_xy[far] + (self._footprint() - 1) / 2.0
+            turned = rotate_points(centres, region.rotation)
+            offsets = np.round(offsets + centres - turned).astype(np.int64)
         cell = 2 * tol + 1
         # One integer per cell: np.unique on rows is several times slower.
-        grid = offsets[far] // cell
+        grid = offsets // cell
         low = grid.min(axis=0)
         width = int(grid[:, 1].max() - low[1]) + 1
         keys, which = np.unique(
