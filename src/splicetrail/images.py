@@ -56,6 +56,30 @@ def _fit_depth(grey: np.ndarray) -> np.ndarray:
     return np.asarray(scaled.astype(np.uint8))
 
 
+def _float_grey(grey: np.ndarray) -> np.ndarray:
+    """uint8, or uint16 for 16-bit data, from a float image file.
+
+    Resampling and denoising overshoot, so up to 5% outside 0..1, 0..255 or
+    0..65535 is clipped. Further out the scale would be a guess.
+    """
+    if grey.size and not np.isfinite(grey).all():
+        raise ValueError("pixel values must be finite")
+    low, top = (float(grey.min()), float(grey.max())) if grey.size else (0.0, 0.0)
+    for full in (1, 255, 65535):
+        if top <= 1.05 * full:
+            break
+    if top > 1.05 * full or low < -0.05 * full:
+        raise ValueError("float pixels must be within 0..1, 0..255 or 0..65535")
+    if 1.05 < top <= 8:  # HDR data, say; as 0..255 it would be black
+        raise ValueError(
+            f"float pixels go up to {top:.3g}, which is neither 0..1 nor 0..255"
+        )
+    grey = np.clip(grey, 0, full)
+    if full == 65535:
+        return np.asarray(np.rint(grey).astype(np.uint16))
+    return np.asarray(np.rint(grey * np.float32(255 // full)).astype(np.uint8))
+
+
 def as_rgb(image: Image.Image, fit_depth: bool = True) -> np.ndarray:
     """(H, W, 3) uint8 pixels of an opened image.
 
@@ -73,6 +97,8 @@ def as_rgb(image: Image.Image, fit_depth: bool = True) -> np.ndarray:
             if grey.min() < 0 or grey.max() > 65535:
                 raise ValueError("32-bit integer images aren't supported")
             grey = grey.astype(np.uint16)
+        elif image.mode == "F":
+            grey = _float_grey(grey)
         fit = fit_depth and grey.dtype == np.uint16
         pixels = _fit_depth(grey) if fit else to_uint8(grey)
         return np.repeat(pixels[..., None], 3, axis=2)

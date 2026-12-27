@@ -275,7 +275,7 @@ def match(
 
 
 @cli.command()
-@click.argument("directory", type=click.Path(exists=True))
+@click.argument("directory", type=click.Path(exists=True, file_okay=False))
 @click.option(
     "-o", "--output", default="index.splicetrail", help="Output index path prefix"
 )
@@ -488,8 +488,10 @@ def provenance(
                 failed[str(path)] = e.message
                 continue
             sigma = quantization_sigma(str(path)) or 0.0
-            engine.index_target(image, path.name, jpeg_sigma=sigma)
-            images[path.name] = (image, sigma)
+            # With a pattern like '*/*.jpg' two folders can hold the same name.
+            name = path.relative_to(directory).as_posix()
+            engine.index_target(image, name, jpeg_sigma=sigma)
+            images[name] = (image, sigma)
     click.echo("Searching every image against the others...")
     links = build_provenance(engine, images, fdr=fdr, copy_moves=copy_moves)
 
@@ -706,7 +708,11 @@ def hash_command(
                     f"  skipped {algo} hash: quality {quality} is below {min_quality}"
                 )
 
-    if json_output and report:
+    # A run with nothing but failures doesn't replace an earlier result.
+    keep = bool(json_output) and not report and os.path.exists(json_output)
+    if keep:
+        click.echo(f"{json_output} is from an earlier run and was left alone", err=True)
+    elif json_output and (report or failed):
 
         def hash_dict(h):
             return {

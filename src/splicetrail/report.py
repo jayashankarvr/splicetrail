@@ -125,14 +125,14 @@ def _image_hashes(image: Optional[np.ndarray]) -> Dict[str, Dict[str, Any]]:
 def _pixels_to_hash(path: Optional[str], image: Optional[np.ndarray]):
     """What ``splicetrail hash`` would hash for this file.
 
-    Matching scales a 16-bit file by the bit depth it uses, hashing doesn't, so
+    Matching scales a 16-bit or float file by the bit depth it uses, hashing doesn't, so
     those are read again. Anything else hashes the same either way.
     """
     if path is None or image is None:
         return image
     try:
         with Image.open(path) as opened:
-            if opened.mode.startswith("I") and opened.size == image.shape[1::-1]:
+            if opened.mode.startswith(("I", "F")) and opened.size == image.shape[1::-1]:
                 return as_rgb(opened, fit_depth=False)
     except Exception as e:
         log.warning("Hashing the given pixels, can't read %s again: %s", path, e)
@@ -242,6 +242,8 @@ def build_report(
         result: a ``MatchResult`` (matches, best_match, coherent_regions, stats).
         config: the engine ``Config`` used (a relevant subset is recorded).
         source_path/source_image, target_path/target_image: inputs (paths hashed).
+            The arrays must be the files' own pixels when both are given: a 16-bit
+            file is read again for its perceptual hashes.
         heatmap_path: path to a written heatmap artifact, if any.
         tool_version: SpliceTrail version string (defaults to the installed version).
         generated_at: ISO-8601 timestamp (defaults to now, UTC).
