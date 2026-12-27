@@ -14,7 +14,8 @@ Pipeline for ``match``:
 
 Step 5 is where the decision is made. A single patch says little on its own;
 a single transform shared by dozens of neighbouring patches at one offset is
-hard to get by accident, and the NFA says how hard. Residuals are tested on
+hard to get by accident, and the NFA estimates how hard, except where content
+repeats (see ``splicetrail.verification.nfa``). Residuals are tested on
 luminance because JPEG keeps it at full resolution while subsampling color.
 """
 

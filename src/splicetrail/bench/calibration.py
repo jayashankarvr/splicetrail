@@ -1,6 +1,6 @@
 """Does NFA < epsilon really mean at most ~epsilon false regions per search?
 
-The a-contrario promise is about false alarms, so we count them directly:
+The NFA is an estimate of false alarms, so we count them directly:
 run SpliceTrail on every sample once, keep every region with its NFA, then for a
 range of thresholds report
 

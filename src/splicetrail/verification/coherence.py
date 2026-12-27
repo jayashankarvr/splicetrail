@@ -9,6 +9,14 @@ import numpy as np
 if TYPE_CHECKING:
     from splicetrail.aggregation.heatmap import Match
 
+# A reported region whose NFA is above this (1e-3) is only a candidate.
+CANDIDATE_LOG10_NFA = -3.0
+
+
+def is_candidate_nfa(log10_nfa: Optional[float]) -> bool:
+    """Whether a region reported with this NFA is only a candidate."""
+    return log10_nfa is not None and log10_nfa > CANDIDATE_LOG10_NFA
+
 
 @dataclass
 class CoherentRegion:
@@ -54,6 +62,11 @@ class CoherentRegion:
     def significant(self) -> bool:
         """True when the region's NFA is below the threshold (NFA < 1 by default)."""
         return self.log10_nfa is not None and self.log10_nfa < self.max_log10_nfa
+
+    @property
+    def candidate(self) -> bool:
+        """Significant, but with an NFA above 1e-3."""
+        return self.significant and is_candidate_nfa(self.log10_nfa)
 
 
 def match_offset(match) -> Tuple[int, int]:

@@ -1,7 +1,7 @@
 """Versioned JSON forensic report.
 
 The report is the stable output contract for SpliceTrail: a machine-readable,
-reproducible, audit-defensible record of a match. It captures *what* was
+reproducible record of a match. It captures *what* was
 compared (input file hashes + shapes), *how* (tool version + config), and the
 *result* (localization, the recovered affine color transform, and how
 significant each matched region is).
@@ -11,8 +11,12 @@ Two numbers that are easy to confuse:
 * ``fit_p_value`` (per match): chi-square goodness-of-fit of one patch pair.
   It says the pair is *consistent* with a copy, not that it *is* one.
 * ``log10_nfa`` (per region): log10 of the expected number of regions at least
-  this good in images with no copy at all. Negative means fewer than one
-  expected by chance; that's the number to base a conclusion on.
+  this good if chance matches were spread evenly over the images. Text,
+  repeating patterns and blurred or smooth areas break that assumption, so
+  unrelated images holding them can get a very low value too.
+
+``result.match_found`` is true as soon as any single patch matched, which happens
+with unrelated images as well. ``result.detected`` says whether a region was found.
 
 Everything downstream - the benchmark harness, the CLI/API, third-party
 integrations - should consume this schema rather than SpliceTrail's in-memory objects.
@@ -29,9 +33,27 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 from PIL import Image
 
-from splicetrail.images import as_rgb
+from splicetrail.images import as_rgb, rotation_tag, rotation_warning
 
 log = logging.getLogger(__name__)
+
+# Every output shows one of these with its result.
+MATCH_CAVEAT = (
+    "A match means the pixels agree, not that one was copied from the other. "
+    "Unrelated images can match, even with a very low NFA, where both hold text, "
+    "repeating patterns, or blurred or smooth areas. Look at both regions before "
+    "concluding."
+)
+NO_MATCH_CAVEAT = (
+    "Finding no region doesn't show that nothing was copied. Copies can be missed, "
+    "more often small, flat, heavily compressed, resized or turned ones."
+)
+
+
+def result_caveat(found: bool) -> str:
+    """The caveat for a result with or without reported regions."""
+    return MATCH_CAVEAT if found else NO_MATCH_CAVEAT
+
 
 # Bump on any breaking change to the structure below.
 # 1.1: added top-level "cues" (image-level forensic signals) + result.localization.
@@ -47,7 +69,10 @@ log = logging.getLogger(__name__)
 #      that couldn't be checked: file missing, changed since indexing, or
 #      unreadable) and "all_targets_checked", so "no match" can be told apart
 #      from "not every target was checked".
-SCHEMA_VERSION = "2.3"
+# 2.4: added top-level "caveats" (list of strings), "candidate" per region
+#      (significant, but NFA above 1e-3) and "exif_orientation" in an input entry
+#      whose file has a rotation tag that wasn't applied.
+SCHEMA_VERSION = "2.4"
 
 # Config fields worth recording for reproducibility (kept deliberately small and
 # forensically relevant rather than dumping the whole Config).
@@ -139,6 +164,16 @@ def _pixels_to_hash(path: Optional[str], image: Optional[np.ndarray]):
     return image
 
 
+def _file_rotation(path: Optional[str]) -> Optional[int]:
+    try:
+        if path is not None:
+            with Image.open(path) as opened:
+                return rotation_tag(opened)
+    except Exception:  # not an image file, or gone; the pixels were given anyway
+        pass
+    return None
+
+
 def _image_meta(path: Optional[str], image: Optional[np.ndarray]) -> Dict[str, Any]:
     meta: Dict[str, Any] = {"path": path, "sha256": sha256_file(path) if path else None}
     if image is not None:
@@ -147,6 +182,9 @@ def _image_meta(path: Optional[str], image: Optional[np.ndarray]) -> Dict[str, A
     else:
         meta["height"] = None
         meta["width"] = None
+    orientation = _file_rotation(path)
+    if orientation is not None:
+        meta["exif_orientation"] = orientation
     hashes = _image_hashes(_pixels_to_hash(path, image))
     if hashes:
         meta["hashes"] = hashes
@@ -314,6 +352,7 @@ def build_report(
                     else round(float(region.log10_nfa), 4)
                 ),
                 "significant": bool(region.significant),
+                "candidate": bool(region.candidate),
                 "mirrored": bool(region.mirrored),
                 "source_scale": float(region.source_scale),
                 "rotation_degrees": round(float(np.degrees(region.rotation)), 2),
@@ -321,18 +360,27 @@ def build_report(
         )
 
     skipped = list(result.stats.get("skipped_targets", []))
+    detected = any(r.significant for r in result.coherent_regions)
+    inputs = {
+        "source": _image_meta(source_path, source_image),
+        "target": _image_meta(target_path, target_image),
+    }
+    caveats = [result_caveat(detected)]
+    turned = [str(m["path"]) for m in inputs.values() if "exif_orientation" in m]
+    if turned:
+        caveats.append(rotation_warning(list(dict.fromkeys(turned))))
     return {
         "schema_version": SCHEMA_VERSION,
         "tool": {"name": "splicetrail", "version": tool_version},
         "generated_at": generated_at,
-        "inputs": {
-            "source": _image_meta(source_path, source_image),
-            "target": _image_meta(target_path, target_image),
-        },
+        "inputs": inputs,
         "config": _config_dict(config),
+        "caveats": caveats,
         "result": {
+            # Any patch match at all, also between unrelated images; "detected"
+            # is the one that says a region was found.
             "match_found": result.best_match is not None,
-            "detected": any(r.significant for r in result.coherent_regions),
+            "detected": detected,
             "num_matches": len(result.matches),
             "num_coherent_regions": len(result.coherent_regions),
             "localization": localization,

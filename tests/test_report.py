@@ -285,7 +285,7 @@ class TestVisualReport:
         )
         page = render_html(report, sample.tampered, sample.donor, result.heatmap)
         assert page.startswith("<!doctype html>")
-        assert "1 copied region found" in page
+        assert "1 matching region found" in page
         assert page.count("<rect ") == 2  # the region, outlined on both images
         assert page.count("data:image/png;base64,") == 3
 

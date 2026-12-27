@@ -172,7 +172,7 @@ class MatchList(Sequence):
 
 
 class SpatialAggregator:
-    """Turns matches into a target-image heatmap of where the copied pixels came from."""
+    """Turns matches into a target-image heatmap of where the matching pixels are."""
 
     def __init__(self, smoothing_sigma: float = 2.0):
         """

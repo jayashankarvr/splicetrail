@@ -1,6 +1,6 @@
 # SpliceTrail
 
-Finds where a small region of an image was copied from, across a collection of images or within one image, even after recoloring, JPEG recompression and shrinking. Every reported region comes with a significance score (an a-contrario NFA) you can put in a report.
+Finds where a small region of an image was copied from, across a collection of images or within one image, even after recoloring, JPEG recompression and shrinking. Every reported region comes with a chance estimate (an a-contrario NFA) to rank it by. A match shows that pixels agree, not that they were copied, so look at both regions before concluding (see [Known limits](#known-limits)).
 
 The default search covers the common edits and is quick; `--thorough` also checks mirrored, enlarged and rotated copies at about 9x the time (see [Quick or Thorough](#quick-or-thorough)).
 
@@ -88,13 +88,13 @@ splicetrail index images/ -o myindex
 # Search against the saved index; patches are reloaded from the indexed files
 splicetrail search query.jpg myindex -k 5
 
-# Scan many questioned images, holding the false discovery rate at 5%
+# Scan many questioned images, aiming at a false discovery rate of 5%
 splicetrail scan myindex questioned/*.jpg --fdr 0.05
 
 # Visual report a person can review (plus the JSON record)
 splicetrail match source.jpg target.jpg --html report.html -j report.json
 
-# Which images in a folder share copied regions (and, optionally, copy-moves)
+# Which images in a folder share matching regions (and, optionally, copy-moves)
 splicetrail provenance photos/ --copy-moves --json links.json --dot links.dot
 ```
 
@@ -113,19 +113,22 @@ engine.index_target(load_image("crime_scene.jpg"), "scene_001")
 result = engine.match(load_image("questioned.jpg"))
 
 for region in result.significant_regions:
-    print(f"Copied from {region.image_id}")
+    print(f"Matching region in {region.image_id}")
     print(f"  source bbox {region.source_bbox} -> target bbox {region.target_bbox}")
     print(f"  {len(region.matches)} agreeing patches, log10 NFA {region.log10_nfa:.1f}")
     print(f"  color transform M={region.color_M.round(3)}, b={region.color_b.round(3)}")
 
-# Where in the questioned image the copied pixels are (bool mask)
+# Where in the questioned image the matching pixels are (bool mask)
 mask = result.localization.mask
 ```
 
-`log10_nfa` is the log of the expected number of regions at least this good in
-images with no copy at all. -5 means you'd expect one such coincidence in
-100,000 comparable searches. Regions are reported as significant when NFA < 1
-(`Config.max_nfa`).
+`log10_nfa` is a chance estimate: the log of how many regions at least this
+good a search would turn up if chance matches were spread evenly over the
+images. Text, repeating patterns and blurred or smooth areas break that
+assumption, and unrelated images holding them can get a very low value (see
+[Known limits](#known-limits)). Regions are reported as significant when
+NFA < 1 (`Config.max_nfa`); those above 10^-3 are only candidates
+(`region.candidate`).
 
 Individual `Match` objects carry a `probability`, which is a per-patch
 chi-square goodness-of-fit p-value. It's a pre-filter, not evidence on its own:
@@ -161,8 +164,11 @@ copies. Repetitive texture (brick, gravel, lattices) matches itself at many
 offsets, so a region only counts when its offset clearly beats every other
 offset its patches support - a region-level ratio test. On 60 recolored
 real-photo copy-moves plus 60 clean crops it reports no false regions at any
-threshold and finds 70-82% of the copies (NFA 1e-4 to 10;
-`python -m splicetrail.bench.runner --dataset photos --task copymove --n 60 --negatives 60 --calibrate`). Content that really
+threshold (0 of 60 still allows a true rate of up to about 5%) and finds 70-82%
+of the copies (NFA 1e-4 to 10;
+`python -m splicetrail.bench.runner --dataset photos --task copymove --n 60 --negatives 60 --calibrate`).
+How many copies are found depends strongly on the content: in some photos even
+plain, textured, unedited ones are missed. Content that really
 is duplicated is still reported: scikit-image's `grass` and `gravel` photos
 each contain a cloned strip, and SpliceTrail finds them, so the benchmark leaves
 those photos out.
@@ -175,7 +181,7 @@ rows, so mirrored regions shaped like that are dropped. The price is a
 mirrored copy pasted right beside its source at the same height, which looks
 exactly like a symmetric object: 1 of 40 copies in the mirrored copy-move
 benchmark when this rule was added (found at NFA 1e-3: 72.5% -> 70%, still no
-false regions; `--dataset photos --task copymove --flip --thorough --calibrate`).
+false regions in that small set; `--dataset photos --task copymove --flip --thorough --calibrate`).
 
 #### JPEG-Aware Noise
 
@@ -232,7 +238,7 @@ query, so a fragment that was flipped before pasting is found
 (`Match.mirrored`, `CoherentRegion.mirrored`). Measured during development on
 photo splices where half the fragments are mirrored (`--dataset photos --flip`
 in the benchmark runner), it doubled recall (0.45 -> 0.90); on copy-move in
-real photos it added no false alarms. It takes about 1.5x as long (the mirrored pass
+real photos it added no false alarms (a small set, see [Known limits](#known-limits)). It takes about 1.5x as long (the mirrored pass
 runs on a second thread).
 
 #### Rotated Copies (experimental)
@@ -244,7 +250,7 @@ yet). The ring descriptor doesn't change when a patch turns, and each match's
 angle is measured by aligning the two sets of rings, so no per-patch
 orientation has to be estimated. On 20 photo splices rotated by up to 180
 degrees (plus 20 unrelated pairs) it found 60% at NFA < 10^-3 with IoU 0.51,
-AUC 0.995 and no false regions when measured during development (the ring
+AUC 0.995 and no false regions (0 of 20 allows up to about 15%) when measured during development (the ring
 design replaced one that turned each patch to its own estimated orientation;
 see the CHANGELOG for 0.3.0). It's off by default because it is slower (about
 20 s per 192 px pair) and has limits:
@@ -277,7 +283,7 @@ the benchmark photos it was 3.6x smaller than the exact index (6.0 vs 21.6 MB)
 and answered 20,000 queries about 45x faster
 (`python -m splicetrail.bench.index_size`; timings depend on the machine).
 During development, real-photo splices forced to use it gave the same results
-as the exact index (IoU 0.818, recall 0.975, no false regions). Only candidate generation is approximate - every
+as the exact index (IoU 0.818, recall 0.975, no false regions in that small set). Only candidate generation is approximate - every
 candidate is still verified against real pixels. `index_type="flat"` keeps
 search exact at any size.
 
@@ -320,6 +326,12 @@ report = build_report(result=result, config=engine.config,
                       source_path="questioned.jpg", source_image=source)
 write_report(report, "report.json")
 ```
+
+In the report, `result.detected` says whether a significant region was found.
+`result.match_found` is true as soon as any single patch matched, which happens
+with unrelated images too, so don't use it as the verdict. `caveats` lists what
+the result doesn't show, and each region has `candidate` (NFA above 10^-3). An
+input whose rotation tag wasn't applied has `exif_orientation`.
 
 #### Save and Load an Index
 
@@ -685,9 +697,9 @@ A diagram of the architecture and the workflow is in [docs/architecture.drawio](
    chance matches elsewhere at the same offset don't dilute a real copy.
 6. For each cluster, fit one 3x3 color transform over all its pixels, keep the
    patches whose luminance agrees with it, and compute the region's NFA:
-   how many regions this consistent you'd expect by chance, given how often
-   patches matched at all and how many regions were tried (offsets, positions,
-   region sizes, scales, passes).
+   how many regions this consistent to expect if chance matches were spread
+   evenly over the images, given how often patches matched at all and how many
+   regions were tried (offsets, positions, region sizes, scales, passes).
 
 `thorough` repeats this on the mirrored and shrunk questioned image, and runs a
 second search that compares patches as rotation-invariant rings; all of it is
@@ -698,10 +710,33 @@ JPEG recompression and, with the pyramid, downscaled copies; mirrored, enlarged
 and rotated copies with the options above. It does not handle non-uniform
 geometric distortion.
 
-A significant NFA means "not chance", which isn't the same as "copied":
-content that is genuinely identical by design (the same logo, text glyphs,
-identically drawn shapes) matches for real and will be reported. Look at the
-region before concluding.
+### Known limits
+
+- **A match isn't proof of copying.** It means the pixels agree. Content that is
+  identical by design (the same logo, text glyphs, identically drawn shapes)
+  matches for real and will be reported.
+- **Unrelated images can match with a very low NFA** where both hold text in the
+  same font, repeating patterns, or strongly blurred or smooth areas. The NFA
+  assumes that chance matches are spread evenly over the image, and there they
+  aren't. In a small check 4 of 4 pairs of unrelated text pages matched, with
+  log10 NFA down to -28, and so did 8 of 8 strongly blurred pairs. Look at both
+  regions before concluding.
+- **Finding nothing doesn't show that nothing was copied.** Small, flat, heavily
+  compressed, resized and turned copies are missed more often, and sometimes
+  plain ones are too.
+- **Scores depend on which other images are indexed.** More or fewer targets
+  change the NFA, and all targets compete for the same `k_neighbors` places per
+  patch. Compare scores only between searches of the same index.
+- **Rotation tags aren't applied.** A photo with an EXIF orientation tag is read
+  as stored, so copies can be missed and coordinates are for the unturned image.
+  The CLI, the API (`warnings`) and the report say so. To fix it, save the image
+  with the rotation applied, then index it again. TIFFs are the exception: Pillow
+  turns those while reading them.
+- **The benchmarks are small.** No false region in n clean images still allows a
+  true rate of up to about 3/n (95% upper bound): 5% for 60 images, 7.5% for 40,
+  12% for 25. None of the sets tests unrelated pairs that both hold text,
+  repeating patterns or strongly blurred areas, so the zeros say nothing about
+  those.
 
 ## Benchmark
 
@@ -717,11 +752,12 @@ on one of several datasets:
 | `comofod` | CoMoFoD copy-moves, the 120 base cases; masks mark both copies; `--category translation\|rotation\|scaling` |
 | `manifest` | your own data: a CSV of `donor,tampered,mask,label` |
 
-`--calibrate` checks the NFA's promise directly: for a range of thresholds it
-reports false regions per image pair (should stay at or below the threshold)
-next to recall. On 40 photo splices + 40 unrelated pairs at JPEG quality 75 it
-reports no false regions at any threshold up to 10 and 92.5% recall from
-NFA < 10^-4 on
+`--calibrate` compares the NFA with what happens on a dataset: for a range of
+thresholds it reports false regions per image pair (should stay at or below the
+threshold) next to recall. On 40 photo splices + 40 unrelated pairs at JPEG
+quality 75 it reports no false regions at any threshold up to 10 (0 of 40 allows
+up to about 7.5%; no pairs of text, pattern or blurred images were tested) and
+92.5% recall from NFA < 10^-4 on
 (`python -m splicetrail.bench.runner --dataset photos --n 40 --negatives 40 --jpeg 75 --calibrate`).
 
 Synthetic run (96x96 images, 24x24 splice, color grade 0.15, 20 spliced + 20
@@ -752,7 +788,8 @@ the baseline row used `--n 60 --negatives 60`):
 | RootSIFT + RANSAC (60 + 60 pairs) | 0.18 | 0.95 | 0.19 | 0.82 | - | 0.02 |
 
 Real splices are much harder than the generated ones. SpliceTrail finds a little
-over 40% of them and stays precise: no alarm on any unrelated pair at any threshold,
+over 40% of them, with no alarm on any of the 40 unrelated pairs at any threshold
+(which allows up to about 7.5%, and none was a pair of text, pattern or blurred images)
 and one region in the 80 pairs that landed beside a splice instead of on it.
 Most of the misses are copies that were enlarged before pasting (about half
 of CASIA's splices are scaled up 1.15-2.5x), nearly flat regions with no
@@ -778,7 +815,12 @@ calibration table at that NFA.
 | CoMoFoD scaling (25 + 25) | 16% | 16% | 4% |
 | COVERAGE (100 + 100) | 31% | 33% | 4% |
 
-Copy-move is the harder task. Rotated and rescaled copies within one image
+0% means none in that many clean images: the true rate can be up to about 5%
+for 60 images and 12% for 25, and no set tests text, repeating patterns or blur
+on purpose (see [Known limits](#known-limits)).
+
+Copy-move is the harder task, and how many copies are found depends strongly on
+the content, as the spread between the sets shows. Rotated and rescaled copies within one image
 aren't handled yet (rotation mode works across images only), and the clean
 images in CoMoFoD and COVERAGE are full of objects that genuinely repeat
 (identical printed logos, rows of windows, similar-but-genuine objects by
@@ -805,7 +847,7 @@ src/splicetrail/
     photodna.py    # PhotoDNA Cloud Service client
     jpeg.py        # noise level from JPEG quantization tables
     scale.py       # native-scale cue for the report
-    provenance.py  # which images share copied regions
+    provenance.py  # which images share matching regions
     visual.py      # HTML report
     report.py      # versioned JSON forensic report
     cli.py         # command line interface

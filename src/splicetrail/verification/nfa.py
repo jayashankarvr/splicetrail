@@ -12,15 +12,20 @@ into a number:
 the region's offset and color transform, and ``p`` is the chance that a single
 unrelated patch agrees by accident. ``N_tests`` counts how many region
 hypotheses we implicitly tried. NFA is the expected number of regions at least
-this good in data with no copy at all; NFA < 1 is the usual detection rule and
-the value itself is something you can defend in a report.
+this good if chance matches were spread evenly over the image; NFA < 1 is the
+usual detection rule.
 
-Two approximations, both on the conservative side:
+That assumption fails for text, repeating patterns and blurred or smooth areas.
+Chance matches pile up at the same offsets there, so unrelated images can reach
+a very low NFA. A region is something to look at, not proof of a copy.
+
+Two approximations:
 
 * Overlapping patches aren't independent. We divide counts by the overlap
   factor (patch_size / stride)^2, so only roughly disjoint patches are counted.
 * ``p`` is estimated from the observed rate of verified matches, which includes
-  the true ones, so it overestimates the chance rate.
+  the true ones. That raises it, but it is one rate for the whole image and can
+  be far too low for the parts described above.
 """
 
 from __future__ import annotations
@@ -58,12 +63,12 @@ def log10_nfa(k: float, n: float, p: float, n_tests: float) -> float:
 
 
 def fdr_select(results: Sequence, q: float = 0.05) -> List:
-    """Regions declared copies with the false discovery rate held at ``q``.
+    """Regions to report when aiming at a false discovery rate of ``q``.
 
-    NFA < 1 bounds the expected number of chance regions *per search*. When
-    many questioned images are searched, what usually matters is the share of
-    reported regions that are wrong; Benjamini-Hochberg over every region
-    hypothesis of every search controls exactly that. Hypotheses that never
+    The NFA is about chance regions *per search*. When many questioned images
+    are searched, what usually matters is the share of reported regions that
+    are wrong; Benjamini-Hochberg over every region hypothesis of every search
+    targets that, as far as the p-values hold (see the module docstring). Hypotheses that never
     formed a region have larger p-values than any that did, so ranking the
     observed regions is enough.
 
