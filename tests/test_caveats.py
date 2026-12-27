@@ -18,7 +18,7 @@ from splicetrail.verification.coherence import CoherentRegion
 ORIENTATION = 0x0112
 
 
-def _region(log10_nfa, max_log10_nfa=0.0):
+def _region(log10_nfa, max_log10_nfa=0.0, rival=None):
     return CoherentRegion(
         offset=(0, 0),
         matches=[],
@@ -28,6 +28,7 @@ def _region(log10_nfa, max_log10_nfa=0.0):
         image_id="t",
         log10_nfa=log10_nfa,
         max_log10_nfa=max_log10_nfa,
+        rival_log10_nfa=rival,
     )
 
 
@@ -144,7 +145,7 @@ class TestReport:
         from splicetrail.report import MATCH_CAVEAT, NO_MATCH_CAVEAT
 
         report = self._report([_region(-8.0), _region(-1.0), _region(2.0)])
-        assert report["schema_version"] == "2.4"
+        assert report["schema_version"] == "2.5"
         assert report["caveats"] == [MATCH_CAVEAT]
         regions = report["result"]["coherent_regions"]
         assert [r["candidate"] for r in regions] == [False, True, False]
@@ -167,7 +168,7 @@ class TestReport:
                 report["schema_version"] = "2.3"
                 del report["caveats"]
                 for region in report["result"]["coherent_regions"]:
-                    del region["candidate"]
+                    del region["candidate"], region["repeated"]
             page = render_html(report, blank, blank)
             text = page.lower()
             for claim in ("copied region", "copied-region", "strongest", "no copy"):
@@ -179,6 +180,64 @@ class TestReport:
             assert page.index(caveat) < page.index('<div class="figs">')
             assert page.count("(candidate)") == (1 if regions else 0)
             assert "--ok" not in page  # nothing found isn't a clean bill
+
+
+class TestRepeatedContent:
+    def test_only_a_significant_region_can_be_repeated(self):
+        assert _region(-8.0, rival=2.0).repeated
+        assert not _region(-8.0, rival=-4.0).repeated
+        assert not _region(1.0, rival=2.0).repeated
+        assert not _region(-8.0).repeated  # copy-move: no second score
+        assert _region(-8.0, rival=-1.0, max_log10_nfa=-3.0).repeated
+
+    def test_more_hypotheses_raise_both_scores(self):
+        region = _region(-8.0, rival=-0.2)
+        region.n_tests = 10.0
+        region.scale_tests(2.0)
+        assert region.n_tests == 20.0
+        assert region.log10_nfa == pytest.approx(-8 + np.log10(2))
+        assert region.rival_log10_nfa == pytest.approx(-0.2 + np.log10(2))
+        assert region.repeated
+
+    def test_report_and_page_keep_the_region_and_say_so(self):
+        from splicetrail.report import REPEATED_CAVEAT, REPEATED_LABEL
+        from splicetrail.visual import render_html
+
+        report = TestReport()._report([_region(-8.0, rival=2.0), _region(-7.0)])
+        assert report["result"]["detected"]
+        first, second = report["result"]["coherent_regions"]
+        assert first["repeated"] and first["significant"]
+        assert first["rival_log10_nfa"] == 2.0
+        assert not second["repeated"] and second["rival_log10_nfa"] is None
+        assert report["caveats"][1:] == [REPEATED_CAVEAT]
+        blank = np.zeros((16, 16, 3), np.uint8)
+        page = render_html(report, blank, blank)
+        assert page.count(f"({REPEATED_LABEL})") == 1
+        assert "1 not judged" in page and REPEATED_CAVEAT in page
+
+    def test_provenance_marks_a_link_only_when_no_region_stands_out(self):
+        from splicetrail.provenance import Link, to_dict, to_dot
+        from splicetrail.report import REPEATED_LABEL
+
+        weak, good = _region(-8.0, rival=2.0), _region(-7.0, rival=-5.0)
+        only, both = Link("a", "b", [weak]), Link("a", "c", [weak, good])
+        assert [x["repeated"] for x in to_dict([only, both])] == [True, False]
+        # The FDR can add a region that isn't significant by itself.
+        assert Link("a", "b", [weak, _region(0.1, rival=5.0)]).repeated
+        assert not Link("a", "b", [_region(0.1, rival=5.0)]).repeated
+        dot = to_dot(iter([only, both]))
+        assert dot.count(REPEATED_LABEL) == 1
+        assert dot.count('"') % 2 == 0  # the caveat's quotes don't end the label
+
+    def test_cli_names_unrelated_text_as_not_judged(self, tmp_path):
+        from splicetrail.bench.lookalikes import make_lookalike
+
+        sample = make_lookalike("text", 3, copy=False)
+        a = _save(tmp_path / "a.png", sample.tampered)
+        b = _save(tmp_path / "b.png", sample.donor)
+        out = _run("match", a, b)
+        assert "not judged, see below)" in out
+        assert "repeated, printed or smooth content, not judged" in out
 
 
 class TestRotationTag:

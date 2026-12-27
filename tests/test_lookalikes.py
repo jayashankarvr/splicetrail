@@ -2,8 +2,8 @@
 
 The benchmark sets elsewhere hold few such pairs, which is how unrelated text
 pages could match at 10^-20 without any test failing. Twenty pairs per family
-run here. The families marked xfail are the known failures; the marks are
-strict, so whatever fixes them has to take the mark out.
+run here. A region marked as repeated content is no alarm: it says that its NFA
+shows nothing.
 """
 
 import numpy as np
@@ -28,29 +28,7 @@ def _records(family, copy, count):
     )
 
 
-@pytest.mark.parametrize(
-    "family",
-    [
-        pytest.param(
-            "text",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=AssertionError,
-                reason="the same letters recur on every page: 20 of 20 pairs alarm",
-            ),
-        ),
-        pytest.param(
-            "blurred",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=AssertionError,
-                reason="neighbouring patches repeat each other: 20 of 20 pairs alarm",
-            ),
-        ),
-        "smooth",
-        "lattice",
-    ],
-)
+@pytest.mark.parametrize("family", ["text", "blurred", "smooth", "lattice"])
 def test_unrelated_pairs_raise_no_alarm(family):
     records = _records(family, copy=False, count=PAIRS)
     alarms = [
@@ -59,7 +37,8 @@ def test_unrelated_pairs_raise_no_alarm(family):
     assert alarms == []
 
 
-# Not here: smooth, where only 3 of 20 copies are found with an NFA below 10^-3.
+# Not here: smooth, where 3 of 20 copies have an NFA below 10^-3 and all three are
+# marked as repeated.
 @pytest.mark.parametrize("family", ["text", "blurred"])
 def test_true_copies_are_still_found(family):
     """Rejecting the content altogether would pass the test above."""
@@ -121,32 +100,35 @@ def test_a_region_must_point_at_the_place_the_copy_came_from():
 def test_right_source_holds_for_matches_on_the_shrunk_donor():
     """Smooth pair 17 is found only on the donor shrunk to 0.75."""
     (record,) = calibration.score_samples([make_lookalike("smooth", 17, copy=True)])
-    assert any(g.strong and g.on_splice and g.right_source for g in record.regions)
+    assert any(
+        g.log10_nfa < -3 and g.on_splice and g.right_source for g in record.regions
+    )
 
 
 def test_family_table_counts_only_strong_regions():
     R, S = calibration.RegionRecord, calibration.SampleRecord
     records = [
         S(label=0, regions=[R(-2.0, False)]),  # a candidate, not an alarm
+        S(label=0, regions=[R(-9.0, False, repeated=True)]),  # not judged
         S(label=0, regions=[R(-5.0, False), R(-4.0, False)]),
         S(label=1, regions=[R(-9.0, True)]),
         S(label=1, regions=[R(-9.0, False)]),  # found something, but not the copy
         S(label=1, regions=[R(-9.0, True, right_source=False)]),
         S(label=0),
     ]
-    families = ["text"] * 5 + ["same_lattice"]
+    families = ["text"] * 6 + ["same_lattice"]
 
     class Sample:
         def __init__(self, family):
             self.params = {"family": family}
 
     text, lattice = calibration.family_table([Sample(f) for f in families], records)
-    assert (text["alarms"], text["unrelated"]) == (1, 2)
+    assert (text["alarms"], text["unrelated"]) == (1, 3)
     assert (text["found"], text["copies"]) == (1, 3)
-    assert text["worst_log10_nfa"] == -5.0
+    assert text["worst_log10_nfa"] == -9.0
     assert (lattice["alarms"], lattice["copies"]) == (0, 0)
     table = calibration.format_family_table([text, lattice])
-    assert "1 of 2" in table and "0 of 1" in table
+    assert "1 of 3" in table and "0 of 1" in table
 
 
 def test_runner_reports_each_family(monkeypatch, capsys):

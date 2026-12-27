@@ -28,7 +28,7 @@ import hashlib
 import json
 import logging
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
 from PIL import Image
@@ -48,6 +48,21 @@ NO_MATCH_CAVEAT = (
     "Finding no region doesn't show that nothing was copied. Copies can be missed, "
     "more often small, flat, heavily compressed, resized or turned ones."
 )
+REPEATED_CAVEAT = (
+    'Regions marked "not judged" hold repeated, printed or smooth content that fits '
+    "another place in the matched image about as well, or a piece that was pasted "
+    "there more than once. They can be copies, but their NFA doesn't show it."
+)
+# Follows such a region's NFA wherever that is shown.
+REPEATED_LABEL = "repeated, printed or smooth content, not judged"
+
+
+def result_caveats(regions: Sequence) -> List[str]:
+    """What to say with these reported regions (or none)."""
+    caveats = [result_caveat(bool(regions))]
+    if any(r.repeated for r in regions):
+        caveats.append(REPEATED_CAVEAT)
+    return caveats
 
 
 def result_caveat(found: bool) -> str:
@@ -72,7 +87,11 @@ def result_caveat(found: bool) -> str:
 # 2.4: added top-level "caveats" (list of strings), "candidate" per region
 #      (significant, but NFA above 1e-3) and "exif_orientation" in an input entry
 #      whose file has a rotation tag that wasn't applied.
-SCHEMA_VERSION = "2.4"
+# 2.5: regions gain "rival_log10_nfa" (the NFA again, against the best competing
+#      place in the target; null for copy-move, which has that built in) and
+#      "repeated" (significant, but not by that score). "significant",
+#      "detected" and "log10_nfa" mean what they did.
+SCHEMA_VERSION = "2.5"
 
 # Config fields worth recording for reproducibility (kept deliberately small and
 # forensically relevant rather than dumping the whole Config).
@@ -355,6 +374,12 @@ def build_report(
                 ),
                 "significant": bool(region.significant),
                 "candidate": bool(region.candidate),
+                "rival_log10_nfa": (
+                    None
+                    if region.rival_log10_nfa is None
+                    else round(float(region.rival_log10_nfa), 4)
+                ),
+                "repeated": bool(region.repeated),
                 "mirrored": bool(region.mirrored),
                 "source_scale": float(region.source_scale),
                 "rotation_degrees": round(float(np.degrees(region.rotation)), 2),
@@ -362,12 +387,13 @@ def build_report(
         )
 
     skipped = list(result.stats.get("skipped_targets", []))
-    detected = any(r.significant for r in result.coherent_regions)
+    significant = [r for r in result.coherent_regions if r.significant]
+    detected = bool(significant)
     inputs = {
         "source": _image_meta(source_path, source_image),
         "target": _image_meta(target_path, target_image),
     }
-    caveats = [result_caveat(detected)]
+    caveats = result_caveats(significant)
     turned = [str(m["path"]) for m in inputs.values() if "exif_orientation" in m]
     if turned:
         caveats.append(rotation_warning(list(dict.fromkeys(turned))))

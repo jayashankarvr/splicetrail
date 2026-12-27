@@ -498,6 +498,8 @@ curl -X POST "http://localhost:8000/match?target_ids=suspect_photo_001,suspect_p
       "log10_nfa": -14.2,
       "significant": true,
       "candidate": false,
+      "rival_log10_nfa": -11.6,
+      "repeated": false,
       "source_bbox": {"x": 0, "y": 0, "width": 200, "height": 300},
       "target_bbox": {"x": 350, "y": 480, "width": 200, "height": 300}
     }
@@ -542,6 +544,14 @@ curl -X POST "http://localhost:8000/match?target_ids=suspect_photo_001,suspect_p
     compete for the same `k_neighbors` places
   - `significant`: `log10_nfa` below `log10(max_nfa)`
   - `candidate`: significant, but with an NFA above 10^-3 (`log10_nfa` > -3)
+  - `rival_log10_nfa`: `log10_nfa` again, with the chance rate raised to the share
+    of the region's patches that agree on the best competing place in the target
+  - `repeated`: significant, but `rival_log10_nfa` isn't below `log10(max_nfa)`.
+    The region holds repeated, printed or smooth content that fits elsewhere about
+    as well, or a piece pasted into the target more than once, so its NFA doesn't
+    show a copy. `detected` still counts it; to act
+    only on regions that pass both, check for one with `significant` and not
+    `repeated`
   - `confidence`: Ranking heuristic (mean fit p-value x log2 size)
   - `source_bbox`/`target_bbox`: Bounding boxes (x, y, width, height)
 - `stats`: Search statistics
@@ -560,7 +570,7 @@ curl -X POST "http://localhost:8000/match?target_ids=suspect_photo_001,suspect_p
   was compared against what was indexed and is not listed
 - `caveats`: what the result does and doesn't show, as text for people. Show it
   with the result. There is one for a result with significant regions and one
-  for a result without
+  for a result without, and another when any of the regions is `repeated`
 - `warnings`: problems with the upload, as for `/index`
 
 **Status Codes:**

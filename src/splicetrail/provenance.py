@@ -18,7 +18,7 @@ from typing import Dict, Iterable, List, Optional, Tuple, cast
 
 import numpy as np
 
-from splicetrail.report import result_caveat
+from splicetrail.report import REPEATED_LABEL, result_caveats
 from splicetrail.verification.coherence import CoherentRegion, is_candidate_nfa
 from splicetrail.verification.nfa import fdr_select
 
@@ -37,6 +37,23 @@ class Link:
     def log10_nfa(self) -> float:
         # Regions reach a Link through fdr_select, which keeps only scored ones.
         return min(cast(float, r.log10_nfa) for r in self.regions)
+
+    @property
+    def repeated(self) -> bool:
+        """Content that fits elsewhere too, and no significant region that stands out."""
+        return any(r.repeated for r in self.regions) and not any(
+            _stands_out(r) for r in self.regions
+        )
+
+
+def _stands_out(region: CoherentRegion) -> bool:
+    return region.significant and not region.repeated
+
+
+def _strength(regions: List[CoherentRegion]) -> Tuple[bool, float]:
+    """Sort key: regions that stand out first, then the lowest NFA."""
+    kept = [r for r in regions if _stands_out(r)]
+    return not kept, min(cast(float, r.log10_nfa) for r in kept or regions)
 
 
 def build_provenance(
@@ -78,38 +95,45 @@ def build_provenance(
             for region in result.coherent_regions:
                 owners[id(region)] = image_id
 
-    links: Dict[Tuple[str, str], Link] = {}
+    found: Dict[Tuple[str, str], List[CoherentRegion]] = {}
     for region in fdr_select(results, q=fdr):
         a = owners[id(region)]
         b = (
             region.image_id if region.image_id in images else a
         )  # match_self names its target "self"
-        key = (a, b) if a <= b else (b, a)
-        link = links.get(key)
-        # Both directions of a pair usually find the same region; keep one per pair direction.
-        if link is None:
-            links[key] = Link(a=a, b=b, regions=[region])
-        elif (link.a, link.b) == (a, b):
-            link.regions.append(region)
-        elif region.log10_nfa < link.log10_nfa:
-            links[key] = Link(a=a, b=b, regions=[region])
-    return sorted(links.values(), key=lambda link: link.log10_nfa)
+        found.setdefault((a, b), []).append(region)
+
+    # Both directions of a pair usually find the same region, so keep one. They can
+    # differ in ``repeated``: a piece pasted twice fits two places in the edited
+    # image, but each paste fits only one place in the donor.
+    links = [
+        Link(a=a, b=b, regions=regions)
+        for (a, b), regions in found.items()
+        if a == b
+        or (b, a) not in found
+        or (_strength(regions), a) < (_strength(found[b, a]), b)
+    ]
+    return sorted(links, key=lambda link: link.log10_nfa)
 
 
 def to_dot(links: Iterable[Link], names: Optional[Dict[str, str]] = None) -> str:
     """Graphviz text for the links (``dot -Tsvg``); edge labels give region count and best NFA."""
     names = names or {}
+    links = list(links)
     lines = ["graph provenance {", "  node [shape=box, fontname=Helvetica];"]
     for link in links:
         label = f"{len(link.regions)} region{'s' if len(link.regions) > 1 else ''}, NFA 1e{link.log10_nfa:.0f}"
-        if is_candidate_nfa(link.log10_nfa):
+        if link.repeated:
+            label += f" ({REPEATED_LABEL})"
+        elif is_candidate_nfa(link.log10_nfa):
             label += " (candidate)"
         a, b = (
             names.get(x, x).replace("\\", "\\\\").replace('"', "'")
             for x in (link.a, link.b)
         )
         lines.append(f'  "{a}" -- "{b}" [label="{label}"];')
-    caveat = "\\n".join(textwrap.wrap(result_caveat(len(lines) > 2), 80))
+    caveats = " ".join(result_caveats([r for link in links for r in link.regions]))
+    caveat = "\\n".join(textwrap.wrap(caveats.replace('"', "'"), 80))
     lines += ["  labelloc=b;", f'  label="{caveat}";', "}"]
     return "\n".join(lines)
 
@@ -123,6 +147,7 @@ def to_dict(links: Iterable[Link]) -> List[dict]:
                 "a": link.a,
                 "b": link.b,
                 "log10_nfa": round(link.log10_nfa, 4),
+                "repeated": link.repeated,
                 "regions": [
                     {
                         "bbox_in_a": list(map(int, r.source_bbox)),
@@ -132,6 +157,12 @@ def to_dict(links: Iterable[Link]) -> List[dict]:
                         # The FDR picked these, so whether each one is
                         # "significant" on its own doesn't come into it.
                         "candidate": is_candidate_nfa(r.log10_nfa),
+                        "rival_log10_nfa": (
+                            None
+                            if r.rival_log10_nfa is None
+                            else round(float(r.rival_log10_nfa), 4)
+                        ),
+                        "repeated": r.repeated,
                         "mirrored": bool(r.mirrored),
                     }
                     for r in link.regions

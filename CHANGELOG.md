@@ -8,7 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **Benchmark set of unrelated images that look alike** (`splicetrail.bench.runner --dataset lookalikes`): text pages, blurred images, smooth shading and weaves, next to true copies of the first three, with alarms and copies found per kind. 20 of 20 unrelated text pairs and 20 of 20 blurred pairs raise an alarm at NFA < 10^-3 today; the test suite runs the same pairs and marks those two as known failures. Matching itself is unchanged.
+- **Matches on repeated content are marked as not judged.** Text, blurred areas and textures fit in many places, so unrelated images holding them matched with a very low NFA. Across images, each region now gets a second score against the best competing place in the target: `CoherentRegion.rival_log10_nfa`, and `CoherentRegion.repeated` for a significant region that doesn't pass it. The CLI, HTML report and provenance graph show "repeated, printed or smooth content, not judged"; the JSON report (schema 2.5), `/match` and the provenance JSON have both fields. A piece pasted into the target more than once is marked too; `provenance` searches both ways and keeps the direction that isn't. Nothing is left out, and `log10_nfa`, `significant` and `detected` are what they were.
+- **Benchmark set of unrelated images that look alike** (`splicetrail.bench.runner --dataset lookalikes`): text pages, blurred images, smooth shading and weaves, next to true copies of the first three, with alarms and copies found per kind. All 20 unrelated text pairs and all 20 blurred pairs match at NFA < 10^-3; all of those regions are now marked, and all 20 real copies of each still pass. The test suite runs the same pairs.
 
 ## [0.4.3] - 2026-12-27
 

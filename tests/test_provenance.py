@@ -1,5 +1,7 @@
 """Tests for the provenance graph."""
 
+import numpy as np
+
 from splicetrail import ForensicsEngine
 from splicetrail.bench.synthetic import (
     make_copy_move,
@@ -56,3 +58,21 @@ def test_dot_graph_carries_the_caveat_and_marks_candidates():
     assert caption(dot) == MATCH_CAVEAT
     assert caption(to_dot([])) == NO_MATCH_CAVEAT
     assert r'"x\\" -- "y"' in to_dot([link("x\\", "y", -20.0)])
+
+
+def test_a_piece_pasted_twice_is_judged_by_the_direction_that_can():
+    # Each paste is the other's rival when searching from the donor, but both
+    # lead to one place when searching from the edited image.
+    rng = np.random.RandomState(0)
+    donor, host = rng.randint(0, 255, (2, 128, 128, 3), np.uint8)
+    host[8:56, 8:56] = host[72:120, 64:112] = donor[40:88, 40:88]
+    engine = ForensicsEngine()
+    engine.index_target(donor, "donor")
+    engine.index_target(host, "host")
+    found = engine.match(donor, target_ids=["host"], return_heatmap=False)
+    assert found.significant_regions
+    assert all(r.repeated for r in found.significant_regions)
+
+    (link,) = build_provenance(engine, {"donor": (donor, 0.0), "host": (host, 0.0)})
+    assert (link.a, link.b) == ("host", "donor")
+    assert not link.repeated
