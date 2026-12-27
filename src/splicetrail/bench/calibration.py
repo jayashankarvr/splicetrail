@@ -27,12 +27,16 @@ from splicetrail.verification.coherence import is_candidate_nfa
 EPSILONS = (1e-4, 1e-3, 1e-2, 1e-1, 1.0, 10.0)
 # A region counts as hitting the splice when at least half its footprint is inside the mask.
 HIT_OVERLAP = 0.5
+# How far, in pixels, a region may point beside the place a copy came from.
+SOURCE_TOLERANCE = 4
 
 
 @dataclass
 class RegionRecord:
     log10_nfa: float
     on_splice: bool  # footprint mostly inside the ground-truth mask
+    # Points at the place the copy was cut from; True where that isn't recorded.
+    right_source: bool = True
 
     @property
     def strong(self) -> bool:
@@ -106,7 +110,9 @@ def score_samples(
             inside = (footprint & sample.mask).sum() / max(footprint.sum(), 1)
             regions.append(
                 RegionRecord(
-                    float(cast(float, region.log10_nfa)), bool(inside >= HIT_OVERLAP)
+                    float(cast(float, region.log10_nfa)),
+                    bool(inside >= HIT_OVERLAP),
+                    _points_at_source(region, sample.params or {}),
                 )
             )
         assert result.localization is not None  # match/match_self always set it
@@ -149,6 +155,18 @@ def _jpeg_sigmas(sample):
         quantization_sigma_for_quality(quality) if quality else 0.0,
         quantization_sigma_for_quality(donor_quality) if donor_quality else 0.0,
     )
+
+
+def _points_at_source(region, params) -> bool:
+    # target_coord is in full-size pixels, also for matches at a smaller scale.
+    if "donor_region" not in params or "bbox" not in params:
+        return True
+    true = np.subtract(params["donor_region"][:2], params["bbox"][:2])
+    found = np.median(
+        [np.subtract(m.target_coord, m.source_coord) for m in region.matches],
+        axis=0,
+    )
+    return bool(np.abs(found - true).max() <= SOURCE_TOLERANCE)
 
 
 def _target_footprint(region, shape) -> np.ndarray:
@@ -219,7 +237,8 @@ def family_table(
                 ),
                 "copies": len(copies),
                 "found": sum(
-                    any(g.strong and g.on_splice for g in r.regions) for r in copies
+                    any(g.strong and g.on_splice and g.right_source for g in r.regions)
+                    for r in copies
                 ),
             }
         )

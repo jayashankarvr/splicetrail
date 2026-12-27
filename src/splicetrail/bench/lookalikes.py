@@ -5,8 +5,8 @@ rate for the whole image. Text, blurred and smooth areas and repeating patterns
 break that: one chance match brings its neighbours along. The other benchmark
 sets hold few such pairs, so their zero false alarms say nothing about them.
 
-Every family comes with true copies made from the same content. A change that
-silences the unrelated pairs by rejecting the content altogether loses those.
+Text, blurred and smooth pairs come with true copies of the same content. A
+change that silences the unrelated pairs by rejecting the content loses those.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ NOISELESS = ("blurred",)
 
 
 def _text(rng: np.random.RandomState) -> np.ndarray:
-    """A page of random words: same font and size, nothing else in common."""
+    """A page of random words: the font, size and line spacing are always the same."""
     glyphs = load_glyphs()
     page = np.zeros((SIZE, SIZE), dtype=np.uint8)
     letters = "abcdefghijklmnopqrstuvwxyz"
@@ -96,9 +96,9 @@ FAMILIES: Dict[str, Callable] = {
     "lattice": _lattice,
     "same_lattice": _same_lattice,
 }
-# A block cut from a weave fits everywhere on the same weave, so there is no
+# A block cut from a weave fits the same weave in many places, so there is no
 # single right answer to score a copy against.
-NO_COPIES = ("same_lattice",)
+NO_COPIES = ("lattice", "same_lattice")
 
 
 def _finish(
@@ -157,7 +157,7 @@ def lookalikes(
     jpeg_quality: Optional[int] = None,
     families: Optional[Sequence[str]] = None,
 ) -> List[SpliceSample]:
-    """``n`` true copies and ``negatives`` unrelated pairs of every family."""
+    """``n`` true copies and ``negatives`` unrelated pairs per family (see NO_COPIES)."""
     samples = []
     for family in families or FAMILIES:
         copies = 0 if family in NO_COPIES else n

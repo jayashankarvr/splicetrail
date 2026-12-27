@@ -60,14 +60,14 @@ def test_unrelated_pairs_raise_no_alarm(family):
 
 
 # Not here: smooth, where only 3 of 20 copies are found with an NFA below 10^-3.
-@pytest.mark.parametrize("family", ["text", "blurred", "lattice"])
+@pytest.mark.parametrize("family", ["text", "blurred"])
 def test_true_copies_are_still_found(family):
     """Rejecting the content altogether would pass the test above."""
     records = _records(family, copy=True, count=COPIES)
     missed = [
         i
         for i, r in enumerate(records)
-        if not any(region.strong and region.on_splice for region in r.regions)
+        if not any(g.strong and g.on_splice and g.right_source for g in r.regions)
     ]
     assert missed == []
 
@@ -107,6 +107,23 @@ class TestGenerator:
         assert source == donor > 0
 
 
+def test_a_region_must_point_at_the_place_the_copy_came_from():
+    sample = make_lookalike("text", 0, copy=True)
+    (right,) = calibration.score_samples([sample])
+    assert any(g.on_splice and g.right_source for g in right.regions)
+    x, y, w, h = sample.params["donor_region"]
+    sample.params["donor_region"] = (x + 30, y, w, h)
+    (wrong,) = calibration.score_samples([sample])
+    assert any(g.on_splice for g in wrong.regions)
+    assert not any(g.strong and g.right_source for g in wrong.regions)
+
+
+def test_right_source_holds_for_matches_on_the_shrunk_donor():
+    """Smooth pair 17 is found only on the donor shrunk to 0.75."""
+    (record,) = calibration.score_samples([make_lookalike("smooth", 17, copy=True)])
+    assert any(g.strong and g.on_splice and g.right_source for g in record.regions)
+
+
 def test_family_table_counts_only_strong_regions():
     R, S = calibration.RegionRecord, calibration.SampleRecord
     records = [
@@ -114,9 +131,10 @@ def test_family_table_counts_only_strong_regions():
         S(label=0, regions=[R(-5.0, False), R(-4.0, False)]),
         S(label=1, regions=[R(-9.0, True)]),
         S(label=1, regions=[R(-9.0, False)]),  # found something, but not the copy
+        S(label=1, regions=[R(-9.0, True, right_source=False)]),
         S(label=0),
     ]
-    families = ["text"] * 4 + ["same_lattice"]
+    families = ["text"] * 5 + ["same_lattice"]
 
     class Sample:
         def __init__(self, family):
@@ -124,7 +142,7 @@ def test_family_table_counts_only_strong_regions():
 
     text, lattice = calibration.family_table([Sample(f) for f in families], records)
     assert (text["alarms"], text["unrelated"]) == (1, 2)
-    assert (text["found"], text["copies"]) == (1, 2)
+    assert (text["found"], text["copies"]) == (1, 3)
     assert text["worst_log10_nfa"] == -5.0
     assert (lattice["alarms"], lattice["copies"]) == (0, 0)
     table = calibration.format_family_table([text, lattice])

@@ -721,8 +721,8 @@ geometric distortion.
   same font, repeating patterns, or strongly blurred or smooth areas. The NFA
   assumes that chance matches are spread evenly over the image, and there they
   aren't. In the `lookalikes` benchmark 20 of 20 pairs of unrelated text pages
-  matched and so did 20 of 20 blurred pairs, with log10 NFA down to -15 and -16;
-  larger pages have reached -28. Look at both regions before concluding.
+  matched and so did 20 of 20 blurred pairs, with log10 NFA down to -15 and -16.
+  An earlier check on 4 pairs of larger pages reached -28. Look at both regions before concluding.
 - **Finding nothing doesn't show that nothing was copied.** Small, flat, heavily
   compressed, resized and turned copies are missed more often, and sometimes
   plain ones are too.
@@ -749,7 +749,7 @@ on one of several datasets:
 |---|---|
 | `synthetic` (default) | procedural textures with recolored splices; exact ground truth |
 | `photos` | splices between real photos bundled with scikit-image (real noise and JPEG history) |
-| `lookalikes` | generated pairs that share no copied region but look alike: text pages, blurred images, smooth shading, weaves; plus true copies of the same content. `--n` and `--negatives` count per kind |
+| `lookalikes` | generated pairs that share no copied region but look alike: text pages, blurred images, smooth shading, weaves; plus true copies of the first three. `--n` and `--negatives` count per kind |
 | `casia2` | CASIA v2 cross-image splices with their real donor images; `python -m splicetrail.bench.download casia2` fetches it from Kaggle (as do `coverage` and `comofod`) (needs a Kaggle API token in `KAGGLE_API_TOKEN`, `KAGGLE_ACCESS_TOKEN` or `~/.kaggle/access_token`, or `KAGGLE_USERNAME`/`KAGGLE_KEY`) |
 | `coverage` | COVERAGE copy-moves: 100 forgeries whose originals hold similar-but-genuine objects (the originals are the negatives). Masks are where each forgery differs from its original, which marks the pasted copy but not its source, so only recall of the copy is reported and a region counts as found when either half lands on the copy |
 | `comofod` | CoMoFoD copy-moves, the 120 base cases; masks mark both copies; `--category translation\|rotation\|scaling` |
@@ -781,19 +781,21 @@ at the same quality no region landed beside the splice. Synthetic data is a sani
 dataset.
 
 **Look-alikes** (128x128 pairs, 20 unrelated and 20 with a 72x48 block really
-copied, per kind; regions with NFA < 10^-3;
+copied, per kind; regions with NFA < 10^-3, and a copy counts as found only with
+its right place in the donor;
 `python -m splicetrail.bench.runner --dataset lookalikes --n 20 --negatives 20 --no-baselines`):
 
 | | Unrelated pairs with an alarm | Lowest log10 NFA there | Copies found |
 |---|---|---|---|
 | Text, same font and size | 20 of 20 | -15.4 | 20 of 20 |
-| Blurred by 3 px | 20 of 20 | -15.9 | 20 of 20 |
+| Blurred by 3 px, no noise after it | 20 of 20 | -15.9 | 20 of 20 |
 | Smooth shading with sensor noise | 0 of 20 | 0.9 | 3 of 20 |
-| Weaves with periods 5-15% apart | 0 of 20 | 5.9 | 20 of 20 |
+| Weaves with periods 5-15% apart | 0 of 20 | 5.9 | - |
 | The same weave, shifted | 20 of 20 | -931 | - |
 
-The first two rows are the known limit above, and the test suite tracks them as
-expected failures. In the last row the pixels really do agree, so a match there
+Weaves have no copies: a block of one fits it in many places. The first two rows
+are the known limit above, and the test suite tracks them as expected failures.
+Most copies of smooth content are missed. In the last row the pixels really do agree, so a match there
 is not an error of the score, but it doesn't show copying either.
 
 **CASIA v2** (real cross-image splices with their actual donor images; 40

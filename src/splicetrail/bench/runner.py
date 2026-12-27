@@ -309,9 +309,10 @@ def main(argv=None):
         )
 
     task = "copymove" if all(x.donor is None for x in samples) else "splice"
+    grade = "none" if args.dataset == "lookalikes" else args.grade
     print(
         f"\nSpliceTrail benchmark | {args.dataset} {task} | {len(positives)} pos + {len(negatives)} neg | "
-        f"grade={args.grade} jpeg={args.jpeg} thorough={args.thorough} "
+        f"grade={grade} jpeg={args.jpeg} thorough={args.thorough} "
         f"query_scales={config.query_scales}\n"
     )
     print(_format_table(results))
