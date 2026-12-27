@@ -734,8 +734,8 @@ geometric distortion.
   turns those while reading them.
 - **The benchmarks are small.** No false region in n clean images still allows a
   true rate of up to about 3/n (95% upper bound): 5% for 60 images, 7.5% for 40,
-  12% for 25. None of the sets tests unrelated pairs that both hold text,
-  repeating patterns or strongly blurred areas, so the zeros say nothing about
+  12% for 25. The sets weren't chosen to include unrelated pairs that both hold
+  text, repeating patterns or strongly blurred areas, so the zeros don't cover
   those.
 
 ## Benchmark
@@ -756,7 +756,7 @@ on one of several datasets:
 thresholds it reports false regions per image pair (should stay at or below the
 threshold) next to recall. On 40 photo splices + 40 unrelated pairs at JPEG
 quality 75 it reports no false regions at any threshold up to 10 (0 of 40 allows
-up to about 7.5%; no pairs of text, pattern or blurred images were tested) and
+up to about 7.5%, and the set wasn't chosen to test text, patterns or blur) and
 92.5% recall from NFA < 10^-4 on
 (`python -m splicetrail.bench.runner --dataset photos --n 40 --negatives 40 --jpeg 75 --calibrate`).
 
@@ -789,7 +789,7 @@ the baseline row used `--n 60 --negatives 60`):
 
 Real splices are much harder than the generated ones. SpliceTrail finds a little
 over 40% of them, with no alarm on any of the 40 unrelated pairs at any threshold
-(which allows up to about 7.5%, and none was a pair of text, pattern or blurred images)
+(which allows up to about 7.5%; they weren't chosen to test text, patterns or blur)
 and one region in the 80 pairs that landed beside a splice instead of on it.
 Most of the misses are copies that were enlarged before pasting (about half
 of CASIA's splices are scaled up 1.15-2.5x), nearly flat regions with no
@@ -816,8 +816,8 @@ calibration table at that NFA.
 | COVERAGE (100 + 100) | 31% | 33% | 4% |
 
 0% means none in that many clean images: the true rate can be up to about 5%
-for 60 images and 12% for 25, and no set tests text, repeating patterns or blur
-on purpose (see [Known limits](#known-limits)).
+for 60 images and 12% for 25. The sets weren't chosen to test text or blur (see
+[Known limits](#known-limits)).
 
 Copy-move is the harder task, and how many copies are found depends strongly on
 the content, as the spread between the sets shows. Rotated and rescaled copies within one image
