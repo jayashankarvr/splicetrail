@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-27
+
 ### Added
 - **Every result says what it doesn't show.** Unrelated images can match with a very low NFA where both hold text, repeating patterns, or blurred or smooth areas, and finding nothing doesn't show that nothing was copied. `match`, `search`, `scan` and `provenance` print that with the result, the `--dot` graph and the HTML report show it too, and the JSON report (schema 2.4) and `/match` have it in a new `caveats` list.
 - Regions with an NFA above 10^-3 are marked as candidates: `(candidate)` in the CLI, the HTML report and the `--dot` graph, `candidate` per region in the JSON report, `/match` and the provenance JSON, `CoherentRegion.candidate` in Python.

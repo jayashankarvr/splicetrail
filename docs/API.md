@@ -186,7 +186,7 @@ Root endpoint - basic health check.
 ```json
 {
   "name": "SpliceTrail Forensics API",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "status": "healthy",
   "indexed_targets": 42
 }
@@ -258,7 +258,7 @@ Comprehensive health check with detailed metrics.
 ```json
 {
   "status": "healthy",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "timestamp": 1704652800.0,
   "uptime_seconds": 3600.5,
   "index": {
