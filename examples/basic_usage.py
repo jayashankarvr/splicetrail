@@ -2,6 +2,7 @@
 
 import numpy as np
 from splicetrail import ForensicsEngine, Config
+from splicetrail.report import result_caveat
 
 
 def create_test_image(width: int, height: int, seed: int = 42) -> np.ndarray:
@@ -36,13 +37,14 @@ def main():
 
     # Individual patch matches are weak evidence; regions are what count.
     for region in result.significant_regions:
-        print(f"\nCopied region from {region.image_id}:")
+        print(f"\nMatching region in {region.image_id}:")
         print(f"  Source bbox (x, y, w, h): {region.source_bbox}")
         print(f"  Target bbox (x, y, w, h): {region.target_bbox}")
         print(f"  Patches agreeing: {len(region.matches)}")
-        print(f"  log10 NFA: {region.log10_nfa:.1f}  (expected false alarms: 10^{region.log10_nfa:.1f})")
+        print(f"  log10 NFA: {region.log10_nfa:.1f}{' (candidate)' if region.candidate else ''}")
     if not result.significant_regions:
-        print("\nNo significant copied region found.")
+        print("\nNo significant matching region found.")
+    print(f"\n{result_caveat(bool(result.significant_regions))}")
 
 
 if __name__ == "__main__":

@@ -34,9 +34,9 @@ except ImportError as e:
 from splicetrail import ForensicsEngine, Config, __version__
 from splicetrail.engine import _env_float, _env_int
 from splicetrail.exceptions import DependencyError, ImageError, TargetExistsError
-from splicetrail.images import as_rgb
+from splicetrail.images import as_rgb, rotation_tag, rotation_warning
 from splicetrail.jpeg import sigma_from_tables
-from splicetrail.report import region_offset
+from splicetrail.report import region_offset, result_caveat
 
 logger = logging.getLogger(__name__)
 
@@ -87,8 +87,9 @@ class CoherentRegionInfo(BaseModel):
     image_id: str
     num_matches: int
     confidence: float
-    log10_nfa: Optional[float] = None  # < 0: expected less than once by chance
+    log10_nfa: Optional[float] = None  # a chance estimate, see docs/API.md
     significant: bool
+    candidate: bool = False  # significant, but NFA above 1e-3
     source_bbox: Dict[str, int]
     target_bbox: Dict[str, int]
     mirrored: bool = False
@@ -109,6 +110,10 @@ class MatchResponse(BaseModel):
     # Targets searched that couldn't be checked: image file gone, changed since
     # indexing, or unreadable. stats["skipped_targets"] gives each one's reason.
     unavailable_targets: List[str] = []
+    # What the result does and doesn't show, for whoever reads it.
+    caveats: List[str] = []
+    # Problems with the upload, such as a rotation tag that isn't applied.
+    warnings: List[str] = []
 
 
 class IndexResponse(BaseModel):
@@ -120,6 +125,8 @@ class IndexResponse(BaseModel):
     message: str
     # Targets removed to stay under SPLICETRAIL_MAX_TARGETS, oldest first.
     evicted: List[str] = []
+    # As in MatchResponse. Only the upload has the tag; the stored PNG doesn't.
+    warnings: List[str] = []
 
 
 async def read_upload(file: "UploadFile", limit: Optional[int] = None) -> bytes:
@@ -165,6 +172,13 @@ def decode_image(
     Raises:
         HTTPException: 400 for a bad or unsupported image, 413 for too many pixels
     """
+    return _decode_with_rotation(contents, max_pixels, fit_depth)[:2]
+
+
+def _decode_with_rotation(
+    contents: bytes, max_pixels: Optional[int] = None, fit_depth: bool = True
+) -> Tuple[np.ndarray, float, Optional[int]]:
+    """``decode_image`` plus the image's ``rotation_tag``."""
     max_pixels = MAX_IMAGE_PIXELS if max_pixels is None else max_pixels
     try:
         image = Image.open(io.BytesIO(contents))
@@ -187,7 +201,7 @@ def decode_image(
             if image.format == "JPEG"
             else 0.0
         )
-        return as_rgb(image, fit_depth), jpeg_sigma
+        return as_rgb(image, fit_depth), jpeg_sigma, rotation_tag(image)
 
     except HTTPException:
         raise
@@ -202,10 +216,17 @@ def decode_image(
 
 async def validate_uploaded_image(
     file: "UploadFile", max_pixels: Optional[int] = None
-) -> Tuple[np.ndarray, float]:
-    """Read (size-capped) and decode an upload; decoding runs in a worker thread."""
+) -> Tuple[np.ndarray, float, List[str]]:
+    """Read (size-capped) and decode an upload; decoding runs in a worker thread.
+
+    Returns ``decode_image``'s two values and the warnings for the response.
+    """
     contents = await read_upload(file)
-    return await run_in_threadpool(decode_image, contents, max_pixels)
+    pixels, jpeg_sigma, tag = await run_in_threadpool(
+        _decode_with_rotation, contents, max_pixels
+    )
+    name = file.filename or "the upload"
+    return pixels, jpeg_sigma, [] if tag is None else [rotation_warning([name])]
 
 
 class _Busy(Exception):
@@ -938,7 +959,9 @@ def create_app(
         Upload an image file to add it to the search index.
         Maximum file size: 50MB. Supported formats: JPEG, PNG, BMP, TIFF, WEBP.
         """
-        image_array, jpeg_sigma = await validate_uploaded_image(file, max_pixels)
+        image_array, jpeg_sigma, warnings = await validate_uploaded_image(
+            file, max_pixels
+        )
 
         # Sanitize and validate image_id
         if image_id is not None:
@@ -968,6 +991,7 @@ def create_app(
             patches_indexed=count,
             message=f"Indexed {count} patches from {file.filename}",
             evicted=evicted,
+            warnings=warnings,
         )
 
     @app.post("/match", response_model=MatchResponse)
@@ -984,7 +1008,9 @@ def create_app(
         Upload an image to search for it in the indexed collection.
         Maximum file size: 50MB. Supported formats: JPEG, PNG, BMP, TIFF, WEBP.
         """
-        image_array, jpeg_sigma = await validate_uploaded_image(file, max_pixels)
+        image_array, jpeg_sigma, warnings = await validate_uploaded_image(
+            file, max_pixels
+        )
 
         try:
             # Parse target IDs if provided
@@ -1038,6 +1064,7 @@ def create_app(
                         confidence=region.confidence,
                         log10_nfa=region.log10_nfa,
                         significant=region.significant,
+                        candidate=region.candidate,
                         source_bbox={
                             "x": region.source_bbox[0],
                             "y": region.source_bbox[1],
@@ -1076,6 +1103,8 @@ def create_app(
                         + [s["image_id"] for s in result.stats["skipped_targets"]]
                     )
                 ),
+                caveats=[result_caveat(bool(result.significant_regions))],
+                warnings=warnings,
             )
 
         except ImageError as e:

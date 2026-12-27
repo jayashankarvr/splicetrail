@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Every result says what it doesn't show.** Unrelated images can match with a very low NFA where both hold text, repeating patterns, or blurred or smooth areas, and finding nothing doesn't show that nothing was copied. `match`, `search`, `scan` and `provenance` print that with the result, the HTML report shows it under the verdict, and the JSON report (schema 2.4) and `/match` have it in a new `caveats` list.
+- Regions with an NFA above 10^-3 are marked as candidates: `(candidate)` in the CLI and the HTML report, `candidate` per region in the JSON report, `/match` and the provenance JSON, `CoherentRegion.candidate` in Python.
+- A warning for images with an EXIF rotation tag. It isn't applied, so copies can be missed and coordinates are for the unturned image; save such images with the rotation applied and index them again. The CLI prints one line per run on stderr, `/index` and `/match` have a new `warnings` list, and the JSON report records `exif_orientation` for the input.
+
 ### Fixed
 - `splicetrail index` with a file instead of a directory, `splicetrail serve` with a lock file it can't open, and `splicetrail provenance` with equal file names in different folders ended in a traceback. The first two say what's wrong; provenance names images by their path within the directory.
 - `splicetrail hash --json` wrote nothing when every image failed. It writes the failures now, unless the file already exists: an earlier result is still kept, and a message says so.
@@ -20,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `/match` waiting for a delete to finish checked its `target_ids` too early. It checks them when its turn comes, so an unknown id is also answered only then.
 
 ### Changed
+- **Texts that scripts may read:** results are called matching regions, not copied regions. The CLI prints `No significant matching region found` instead of `No significant copied region found`, and can add ` (candidate)` after the NFA. The HTML report's heading is "Matching-region report" (page title "SpliceTrail matching-region report"), its verdict reads "1 matching region found", its NFA column is "Chance estimate (NFA)", and the box for nothing found is no longer green.
+- The documentation no longer calls the NFA conservative or a rate of coincidences, gives upper bounds next to results without false alarms, and lists the known limits in one place. It also says that `match_found` in the JSON report is true for unrelated images too (use `detected`), that scores depend on which other images are indexed, and how much each save writes with `SPLICETRAIL_INDEX_DIR`.
 - Copy-move search is faster on images with much repetition, and a search that finds many versions of one image needs fewer rounds.
 - A target whose file changed or can't be read is remembered until the file changes again, so it no longer slows down every search.
 
