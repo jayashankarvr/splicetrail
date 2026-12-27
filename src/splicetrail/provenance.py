@@ -12,11 +12,13 @@ history, which version is larger or less compressed), so we don't guess.
 
 from __future__ import annotations
 
+import textwrap
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Tuple, cast
 
 import numpy as np
 
+from splicetrail.report import result_caveat
 from splicetrail.verification.coherence import CoherentRegion, is_candidate_nfa
 from splicetrail.verification.nfa import fdr_select
 
@@ -100,9 +102,12 @@ def to_dot(links: Iterable[Link], names: Optional[Dict[str, str]] = None) -> str
     lines = ["graph provenance {", "  node [shape=box, fontname=Helvetica];"]
     for link in links:
         label = f"{len(link.regions)} region{'s' if len(link.regions) > 1 else ''}, NFA 1e{link.log10_nfa:.0f}"
+        if is_candidate_nfa(link.log10_nfa):
+            label += " (candidate)"
         a, b = (names.get(x, x).replace('"', "'") for x in (link.a, link.b))
         lines.append(f'  "{a}" -- "{b}" [label="{label}"];')
-    lines.append("}")
+    caveat = "\\n".join(textwrap.wrap(result_caveat(len(lines) > 2), 80))
+    lines += ["  labelloc=b;", f'  label="{caveat}";', "}"]
     return "\n".join(lines)
 
 

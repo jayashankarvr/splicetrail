@@ -6,6 +6,7 @@ from PIL import Image
 
 from splicetrail import ForensicsEngine
 from splicetrail.images import as_rgb, find_images, load_image
+from splicetrail.report import _pixels_to_hash
 
 
 def test_sixteen_bit_greyscale_keeps_its_tones(tmp_path):
@@ -115,3 +116,27 @@ def test_float_files_may_overshoot_a_little(pixels, expected):
 def test_float_files_with_no_clear_scale_are_refused(pixels):
     with pytest.raises(ValueError):
         as_rgb(Image.fromarray(np.array([pixels], dtype=np.float32)))
+
+
+@pytest.mark.parametrize("mode", ["L", "I;16", "F", "RGB", "RGBA", "CMYK"])
+def test_rotated_tiff_is_read_turned(tmp_path, mode):
+    # Pillow turns TIFFs while decoding. Opened by name, 13 scrambles uncompressed
+    # ones; 9.x gives the old size until the pixels are loaded.
+    channels = {"RGB": (3,), "RGBA": (4,), "CMYK": (4,)}.get(mode, ())
+    dtype = {"I;16": np.uint16, "F": np.float32}.get(mode, np.uint8)
+    stored = np.random.RandomState(0).randint(0, 256, (20, 40, *channels))
+    stored = stored.astype(dtype) * (200 if mode == "I;16" else 1)
+
+    def save(name, pixels, **options):
+        kwargs = {"mode": "CMYK"} if mode == "CMYK" else {}
+        path = str(tmp_path / name)
+        Image.fromarray(pixels, **kwargs).save(path, **options)
+        return path
+
+    turned = save("turned.tif", stored, tiffinfo={0x0112: 6})
+    plain = save("plain.tif", np.rot90(stored, -1).copy())
+    pixels = load_image(turned)
+    np.testing.assert_array_equal(pixels, load_image(plain))
+    np.testing.assert_array_equal(
+        _pixels_to_hash(turned, pixels), load_image(plain, fit_depth=False)
+    )

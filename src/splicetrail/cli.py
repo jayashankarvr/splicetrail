@@ -424,6 +424,9 @@ def scan(index_file: str, sources, fdr: float):
     reported regions that are wrong instead. Both assume that chance matches are
     spread evenly over the images: text, repeating patterns and blurred or
     smooth areas can push the real share well above --fdr.
+
+    It can also select a region whose NFA is above 1, which a single search
+    wouldn't report. Regions marked (candidate) have an NFA above 0.001.
     """
     from splicetrail.verification.nfa import fdr_select
 

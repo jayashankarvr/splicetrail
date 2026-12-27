@@ -8,8 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **Every result says what it doesn't show.** Unrelated images can match with a very low NFA where both hold text, repeating patterns, or blurred or smooth areas, and finding nothing doesn't show that nothing was copied. `match`, `search`, `scan` and `provenance` print that with the result, the HTML report shows it under the verdict, and the JSON report (schema 2.4) and `/match` have it in a new `caveats` list.
-- Regions with an NFA above 10^-3 are marked as candidates: `(candidate)` in the CLI and the HTML report, `candidate` per region in the JSON report, `/match` and the provenance JSON, `CoherentRegion.candidate` in Python.
+- **Every result says what it doesn't show.** Unrelated images can match with a very low NFA where both hold text, repeating patterns, or blurred or smooth areas, and finding nothing doesn't show that nothing was copied. `match`, `search`, `scan` and `provenance` print that with the result, the `--dot` graph and the HTML report show it too, and the JSON report (schema 2.4) and `/match` have it in a new `caveats` list.
+- Regions with an NFA above 10^-3 are marked as candidates: `(candidate)` in the CLI, the HTML report and the `--dot` graph, `candidate` per region in the JSON report, `/match` and the provenance JSON, `CoherentRegion.candidate` in Python.
 - A warning for images with an EXIF rotation tag. It isn't applied, so copies can be missed and coordinates are for the unturned image; save such images with the rotation applied and index them again. The CLI prints one line per run on stderr, `/index` and `/match` have a new `warnings` list, and the JSON report records `exif_orientation` for the input.
 
 ### Fixed
@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `SPLICETRAIL_INDEX_DIR`, a delete that couldn't be saved, or an `/index` that failed after evicting targets to make room, left those targets out of memory though they were still saved, and the next save lost them for good. They're put back. If the saved index can't be read at that moment, matching goes on without them and writes answer 503 until it can.
 - An `/index` that couldn't be saved left its image file in `SPLICETRAIL_INDEX_DIR/images`, so retries filled a full disk further.
 - A save that worked was answered with 500 when cleaning up the older files failed. It's a warning in the log now.
+- **Uncompressed greyscale, RGBA and CMYK TIFFs with a rotation tag** were scrambled when read with Pillow 13, and 16-bit ones with Pillow 9. Re-index such images.
+- When indexing an image failed at the last step, for example when memory ran out, its id couldn't be used again until a restart: `/index` said it existed, a delete said it didn't.
 - A `/match` waiting for a delete to finish checked its `target_ids` too early. It checks them when its turn comes, so an unknown id is also answered only then.
 
 ### Changed

@@ -610,15 +610,21 @@ class ForensicsEngine:
             raise TargetExistsError(f"Target '{image_id}' is already indexed")
         image = self._normalize_image(image)
         target, descriptors = self._describe_target(image)
-        # Evict only once the new target is ready, so a failure above costs nothing.
-        self.last_evicted = self._evict_lru_if_needed()
-        self.index.add(image_id, descriptors)
         if jpeg_sigma is None:
             jpeg_sigma = (quantization_sigma(image_path) if image_path else None) or 0.0
         target.path, target.jpeg_sigma = image_path, float(jpeg_sigma)
         # Reloading re-reads pixels from the file and pairs them with these
         # descriptors, so record what the file was to catch it changing.
         target.sha256 = sha256_file(image_path) if image_path else None
+        # Evict only once the new target is ready, so a failure above costs nothing.
+        self.last_evicted = self._evict_lru_if_needed()
+        try:
+            self.index.add(image_id, descriptors)
+        except BaseException:
+            # Training can run out of memory with the vectors already in, and the
+            # id would be taken by a target that doesn't exist.
+            self.index.remove(image_id)
+            raise
         self._targets[image_id] = target
         if self._rotated is not None:
             try:

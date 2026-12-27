@@ -41,7 +41,9 @@ def main():
         print(f"  Source bbox (x, y, w, h): {region.source_bbox}")
         print(f"  Target bbox (x, y, w, h): {region.target_bbox}")
         print(f"  Patches agreeing: {len(region.matches)}")
-        print(f"  log10 NFA: {region.log10_nfa:.1f}{' (candidate)' if region.candidate else ''}")
+        print(
+            f"  log10 NFA: {region.log10_nfa:.1f}{' (candidate)' if region.candidate else ''}"
+        )
     if not result.significant_regions:
         print("\nNo significant matching region found.")
     print(f"\n{result_caveat(bool(result.significant_regions))}")

@@ -89,6 +89,7 @@ def as_rgb(image: Image.Image, fit_depth: bool = True) -> np.ndarray:
     ``fit_depth=False`` reads 16-bit files as 0..65535 whatever range they use;
     hashing needs that, see ``to_uint8``.
     """
+    image.load()  # turns a TIFF with a rotation tag; Pillow 9 has its old size until then
     if image.mode.startswith("I") or image.mode == "F":
         grey = np.asarray(image)
         if image.mode.startswith("I;16"):
@@ -115,7 +116,9 @@ def load_with_rotation(
     path: str, fit_depth: bool = True
 ) -> Tuple[np.ndarray, Optional[int]]:
     """``load_image`` plus the file's ``rotation_tag``."""
-    with Image.open(path) as image:
+    # Not Image.open(path): given a name, Pillow 13 maps uncompressed TIFFs into
+    # memory and scrambles the ones with a rotation tag.
+    with open(path, "rb") as f, Image.open(f) as image:
         return as_rgb(image, fit_depth), rotation_tag(image)
 
 
