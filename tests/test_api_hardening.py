@@ -1183,7 +1183,7 @@ def test_queued_match_uses_the_reloaded_index(full_index, sample):
         return thread
 
     queued = threading.Event()
-    real_decode = api.decode_image
+    real_decode = api._decode_with_rotation
 
     def decode(*args):
         queued.set()
@@ -1191,7 +1191,7 @@ def test_queued_match_uses_the_reloaded_index(full_index, sample):
 
     upload = {"file": _png(sample.tampered)}
     with mock.patch.object(ForensicsEngine, "save", slow_failing_save):
-        with mock.patch.object(api, "decode_image", decode):
+        with mock.patch.object(api, "_decode_with_rotation", decode):
             delete = run("delete", full_index.delete, "/targets/a")
             assert saving.wait(10)
             matches = [
