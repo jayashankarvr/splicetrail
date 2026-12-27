@@ -2,7 +2,7 @@
 
 import os
 import sys
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 import numpy as np
 from PIL import Image
 
@@ -17,8 +17,10 @@ except ImportError:
 from splicetrail import __version__
 from splicetrail.engine import ForensicsEngine, Config
 from splicetrail.exceptions import ConfigurationError, DependencyError
-from splicetrail.images import find_images, load_image
+from splicetrail.images import find_images, load_with_rotation, rotation_warning
 from splicetrail.jpeg import quantization_sigma
+from splicetrail.report import result_caveat
+from splicetrail.verification.coherence import is_candidate_nfa
 
 
 def main():
@@ -76,10 +78,15 @@ def build_config(
         raise click.BadParameter(str(e))
 
 
-def safe_load_image(path: str, fit_depth: bool = True) -> np.ndarray:
-    """Load image with helpful error messages."""
+def safe_load_image(
+    path: str, fit_depth: bool = True, rotated: Optional[List[str]] = None
+) -> np.ndarray:
+    """Load image with helpful error messages.
+
+    ``rotated`` collects the paths of images with an unapplied rotation tag.
+    """
     try:
-        img = load_image(path, fit_depth)
+        img, tag = load_with_rotation(path, fit_depth)
     except FileNotFoundError:
         raise click.ClickException(f"Image not found: {path}")
     except Exception as e:
@@ -95,6 +102,8 @@ def safe_load_image(path: str, fit_depth: bool = True) -> np.ndarray:
             f"Image too small ({img.shape[1]}x{img.shape[0]}). "
             "Minimum size is 3x3 pixels."
         )
+    if tag is not None and rotated is not None:
+        rotated.append(path)
     return img
 
 
@@ -145,13 +154,30 @@ def warn_skipped(skipped) -> None:
     )
 
 
+def warn_rotated(paths: List[str]) -> None:
+    """One line for the whole run about images whose rotation tag isn't applied."""
+    if paths:
+        warning = rotation_warning(list(dict.fromkeys(paths)))
+        click.echo(f"\nWarning: {warning}", err=True)
+
+
+def nfa_text(log10_nfa: float) -> str:
+    mark = " (candidate)" if is_candidate_nfa(log10_nfa) else ""
+    return f"log10 NFA {log10_nfa:.1f}{mark}"
+
+
+def echo_caveat(found: bool) -> None:
+    click.echo(f"\n{result_caveat(found)}")
+
+
 def echo_regions(result, limit: int = 5) -> None:
     """Print the most significant regions, or say there are none."""
     significant = result.significant_regions
     if not significant:
         click.echo(
-            "\nNo significant copied region found (no region with NFA < max_nfa)."
+            "\nNo significant matching region found (no region with NFA < max_nfa)."
         )
+        echo_caveat(False)
         return
     click.echo(f"\nSignificant regions: {len(significant)}")
     for region in significant[:limit]:
@@ -159,8 +185,9 @@ def echo_regions(result, limit: int = 5) -> None:
         tx, ty, tw, th = region.target_bbox
         click.echo(
             f"  {region.image_id}: source ({x},{y}) {w}x{h} -> target ({tx},{ty}) {tw}x{th}, "
-            f"{len(region.matches)} patches, log10 NFA {region.log10_nfa:.1f}"
+            f"{len(region.matches)} patches, {nfa_text(region.log10_nfa)}"
         )
+    echo_caveat(True)
 
 
 THRESHOLD_HELP = "Per-patch fit p-value floor (0-1); default from config"
@@ -219,11 +246,13 @@ def match(
 
     if verbose:
         click.echo(f"Loading source: {source}")
-    source_img = safe_load_image(source)
+    rotated: List[str] = []
+    source_img = safe_load_image(source, rotated=rotated)
 
     if verbose:
         click.echo(f"Loading target: {target}")
-    target_img = safe_load_image(target)
+    target_img = safe_load_image(target, rotated=rotated)
+    warn_rotated(rotated)
 
     engine = ForensicsEngine(config)
 
@@ -314,15 +343,18 @@ def index(
 
     engine = ForensicsEngine(build_config(None, patch_size, None, thorough))
     total_patches = 0
+    rotated: List[str] = []
 
     with click.progressbar(image_files, label="Indexing") as progress:
         for img_path in progress:
             try:
-                img = load_image(str(img_path))
+                img, tag = load_with_rotation(str(img_path))
                 # The absolute path lets `splicetrail search` reload patches for verification.
                 total_patches += engine.index_target(
                     img, str(img_path), image_path=str(img_path.resolve())
                 )
+                if tag is not None:
+                    rotated.append(str(img_path))
             except Exception as e:
                 click.echo(f"\nSkipped {img_path}: {e}")
 
@@ -330,6 +362,7 @@ def index(
 
     engine.save(output)
     click.echo(f"Index saved to: {output}")
+    warn_rotated(rotated)
 
 
 @cli.command()
@@ -360,7 +393,9 @@ def search(
             f"  {engine.index.size} descriptors from {engine.target_count} images"
         )
 
-    source_img = safe_load_image(source)
+    rotated: List[str] = []
+    source_img = safe_load_image(source, rotated=rotated)
+    warn_rotated(rotated)
     if verbose:
         click.echo("Searching...")
     result = engine.match(
@@ -385,8 +420,13 @@ def search(
 def scan(index_file: str, sources, fdr: float):
     """Search many SOURCES against INDEX_FILE, keeping the false discovery rate at --fdr.
 
-    NFA < 1 bounds chance regions per search; across many searches, this
-    bounds the share of reported regions that are wrong instead.
+    The NFA is about one search. Across many, this aims at the share of
+    reported regions that are wrong instead. Both assume that chance matches are
+    spread evenly over the images: text, repeating patterns and blurred or
+    smooth areas can push the real share well above --fdr.
+
+    It can also select a region whose NFA is above 1, which a single search
+    wouldn't report. Regions marked (candidate) have an NFA above 0.001.
     """
     from splicetrail.verification.nfa import fdr_select
 
@@ -396,10 +436,11 @@ def scan(index_file: str, sources, fdr: float):
 
     results = {}
     failed: Dict[str, str] = {}
+    rotated: List[str] = []
     with click.progressbar(sources, label="Searching") as progress:
         for path in progress:
             try:
-                image = safe_load_image(path)
+                image = safe_load_image(path, rotated=rotated)
             except click.ClickException as e:
                 failed[path] = e.message
                 continue
@@ -418,14 +459,16 @@ def scan(index_file: str, sources, fdr: float):
         x, y, w, h = region.source_bbox
         click.echo(
             f"  {owner[id(region)]}: ({x},{y}) {w}x{h} <- {region.image_id}, "
-            f"{len(region.matches)} patches, log10 NFA {region.log10_nfa:.1f}"
+            f"{len(region.matches)} patches, {nfa_text(region.log10_nfa)}"
         )
+    echo_caveat(bool(selected))
     skipped = {
         s["image_id"]: s
         for res in results.values()
         for s in res.stats.get("skipped_targets", [])
     }
     warn_skipped(list(skipped.values()))
+    warn_rotated(rotated)
     exit_with_failures(failed, len(sources))
 
 
@@ -465,7 +508,7 @@ def provenance(
     dot_output,
     thorough: bool,
 ):
-    """Find which images in DIRECTORY share copied regions with which.
+    """Find which images in DIRECTORY share matching regions with which.
 
     Links are undirected: the pixels don't say which image was the original.
     """
@@ -480,10 +523,11 @@ def provenance(
     engine = ForensicsEngine(build_config(None, None, None, thorough))
     images = {}
     failed: Dict[str, str] = {}
+    rotated: List[str] = []
     with click.progressbar(paths, label="Indexing") as progress:
         for path in progress:
             try:
-                image = safe_load_image(str(path))
+                image = safe_load_image(str(path), rotated=rotated)
             except click.ClickException as e:
                 failed[str(path)] = e.message
                 continue
@@ -500,8 +544,10 @@ def provenance(
         what = "duplicated within" if link.a == link.b else "shared by"
         pair = link.a if link.a == link.b else f"{link.a} <-> {link.b}"
         click.echo(
-            f"  {len(link.regions)} region(s) {what} {pair}, best log10 NFA {link.log10_nfa:.1f}"
+            f"  {len(link.regions)} region(s) {what} {pair}, best {nfa_text(link.log10_nfa)}"
         )
+    echo_caveat(bool(links))
+    warn_rotated(rotated)
     if json_output:
         with open(json_output, "w") as f:
             json.dump(to_dict(links), f, indent=2)

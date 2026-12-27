@@ -1,4 +1,4 @@
-"""Which images in a collection share copied regions with which.
+"""Which images in a collection share matching regions with which.
 
 Every image is searched against all the others; regions are kept under a
 false discovery rate across the whole collection (``nfa.fdr_select``), and
@@ -12,12 +12,14 @@ history, which version is larger or less compressed), so we don't guess.
 
 from __future__ import annotations
 
+import textwrap
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Tuple, cast
 
 import numpy as np
 
-from splicetrail.verification.coherence import CoherentRegion
+from splicetrail.report import result_caveat
+from splicetrail.verification.coherence import CoherentRegion, is_candidate_nfa
 from splicetrail.verification.nfa import fdr_select
 
 
@@ -100,9 +102,15 @@ def to_dot(links: Iterable[Link], names: Optional[Dict[str, str]] = None) -> str
     lines = ["graph provenance {", "  node [shape=box, fontname=Helvetica];"]
     for link in links:
         label = f"{len(link.regions)} region{'s' if len(link.regions) > 1 else ''}, NFA 1e{link.log10_nfa:.0f}"
-        a, b = (names.get(x, x).replace('"', "'") for x in (link.a, link.b))
+        if is_candidate_nfa(link.log10_nfa):
+            label += " (candidate)"
+        a, b = (
+            names.get(x, x).replace("\\", "\\\\").replace('"', "'")
+            for x in (link.a, link.b)
+        )
         lines.append(f'  "{a}" -- "{b}" [label="{label}"];')
-    lines.append("}")
+    caveat = "\\n".join(textwrap.wrap(result_caveat(len(lines) > 2), 80))
+    lines += ["  labelloc=b;", f'  label="{caveat}";', "}"]
     return "\n".join(lines)
 
 
@@ -121,6 +129,9 @@ def to_dict(links: Iterable[Link]) -> List[dict]:
                         "bbox_in_b": list(map(int, r.target_bbox)),
                         "num_matches": len(r.matches),
                         "log10_nfa": round(float(cast(float, r.log10_nfa)), 4),
+                        # The FDR picked these, so whether each one is
+                        # "significant" on its own doesn't come into it.
+                        "candidate": is_candidate_nfa(r.log10_nfa),
                         "mirrored": bool(r.mirrored),
                     }
                     for r in link.regions

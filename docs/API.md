@@ -131,6 +131,9 @@ server process at a time: a second one refuses to start, and of several workers
 forked from one server only the first to write may. The others, and one that
 replaces it, answer writes with 503 until the server is restarted, and don't see
 its new targets, so run a single worker without preloading.
+An index or delete that can't be saved (a full disk, say) answers 500 and is
+undone, evictions included. If the saved index can't be read back for that,
+matching goes on without the affected targets, and writes answer 503 until it can.
 Files in it that the server didn't create are left alone. A save rewrites the
 whole index, so it gets slower as the index grows;
 files aren't fsynced, so a power cut (unlike a process crash) can lose the
@@ -353,13 +356,20 @@ curl -X POST "http://localhost:8000/index?image_id=suspect_photo_001" \
   "image_id": "suspect_photo_001",
   "patches_indexed": 456789,
   "message": "Indexed 456789 patches from target.jpg",
-  "evicted": []
+  "evicted": [],
+  "warnings": []
 }
 ```
 
 - `evicted`: ids of targets removed by this request to stay under
   `SPLICETRAIL_MAX_TARGETS`, oldest first (empty when nothing was evicted).
   With `SPLICETRAIL_INDEX_DIR` their saved images are deleted too
+- `warnings`: problems with the upload, as text for people (empty when there are
+  none). An image with an EXIF rotation tag gets one: the tag isn't applied, so
+  copies can be missed and coordinates are for the unturned image. Save the image
+  with the rotation applied, delete the target and index it again. This response
+  is the only place to see it, since the server stores images without the tag.
+  TIFFs are turned while they are read and need no warning
 
 **Status Codes:**
 - `200 OK`: Image indexed successfully
@@ -487,6 +497,7 @@ curl -X POST "http://localhost:8000/match?target_ids=suspect_photo_001,suspect_p
       "confidence": 0.92,
       "log10_nfa": -14.2,
       "significant": true,
+      "candidate": false,
       "source_bbox": {"x": 0, "y": 0, "width": 200, "height": 300},
       "target_bbox": {"x": 350, "y": 480, "width": 200, "height": 300}
     }
@@ -500,12 +511,17 @@ curl -X POST "http://localhost:8000/match?target_ids=suspect_photo_001,suspect_p
     "skipped_targets": []
   },
   "heatmap_base64": "iVBORw0KGgoAAAANSUhEUgAA...",
-  "unavailable_targets": []
+  "unavailable_targets": [],
+  "caveats": [
+    "A match means the pixels agree, not that one was copied from the other. Unrelated images can match, even with a very low NFA, where both hold text, repeating patterns, or blurred or smooth areas. Look at both regions before concluding."
+  ],
+  "warnings": []
 }
 ```
 
 **Response Fields:**
-- `detected`: true if any region is significant (NFA < `max_nfa`)
+- `detected`: true if any region is significant (NFA < `max_nfa`). It doesn't say
+  that anything was copied, see `caveats`
 - `best_match`: Best patch match of the most significant region (null if no matches)
   - `source_coord`: (x, y) in source image
   - `target_coord`: (x, y) in target image
@@ -516,11 +532,16 @@ curl -X POST "http://localhost:8000/match?target_ids=suspect_photo_001,suspect_p
 - `total_matches`: Number of per-patch matches that passed the pre-filter
 - `coherent_regions`: Clusters of matches sharing one offset, most significant first
   - `offset`: (dx, dy) from source to target
-  - `image_id`: Target image the region was copied from
+  - `image_id`: Target image that holds the matching region
   - `num_matches`: Patches consistent with the region's color transform
-  - `log10_nfa`: log10 of the expected number of regions this good with no
-    copy present. Negative = less than one expected by chance
+  - `log10_nfa`: a chance estimate, log10 of the expected number of regions
+    this good if chance matches were spread evenly over the images. Text,
+    repeating patterns and blurred or smooth areas break that assumption, so
+    unrelated images holding them can get a very low value. It also depends on
+    which other targets are indexed: more or fewer of them change the NFA and
+    compete for the same `k_neighbors` places
   - `significant`: `log10_nfa` below `log10(max_nfa)`
+  - `candidate`: significant, but with an NFA above 10^-3 (`log10_nfa` > -3)
   - `confidence`: Ranking heuristic (mean fit p-value x log2 size)
   - `source_bbox`/`target_bbox`: Bounding boxes (x, y, width, height)
 - `stats`: Search statistics
@@ -537,6 +558,10 @@ curl -X POST "http://localhost:8000/match?target_ids=suspect_photo_001,suspect_p
   file is only noticed when the search needs that target's pixels, that is
   when its indexed descriptors had candidate matches; a target with none
   was compared against what was indexed and is not listed
+- `caveats`: what the result does and doesn't show, as text for people. Show it
+  with the result. There is one for a result with significant regions and one
+  for a result without
+- `warnings`: problems with the upload, as for `/index`
 
 **Status Codes:**
 - `200 OK`: Matching completed
@@ -766,7 +791,7 @@ with open("source.jpg", "rb") as f:
 
     for region in result["coherent_regions"]:
         if region["significant"]:
-            print(f"Copied from {region['image_id']}")
+            print(f"Matching region in {region['image_id']}")
             print(f"  source bbox: {region['source_bbox']}")
             print(f"  target bbox: {region['target_bbox']}")
             print(f"  log10 NFA: {region['log10_nfa']:.1f}")
@@ -926,6 +951,12 @@ export SPLICETRAIL_MAX_TARGETS=100
 When the limit is reached, the least recently indexed targets are evicted and
 their descriptors removed from the index; the `/index` response that caused it
 lists them in `evicted`. The API uses 1000 when the variable isn't set.
+
+With `SPLICETRAIL_INDEX_DIR` set, every index and delete rewrites the whole
+saved index, and that takes up to about 27 MB per 0.5 MP image (a theoretical
+ceiling; images with flat areas need less). At 100 such targets one upload can
+therefore write up to about 2.7 GB, which makes about 100 a sensible size.
+Larger collections work, but each upload and delete gets slower in proportion.
 
 ---
 

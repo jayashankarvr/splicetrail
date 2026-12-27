@@ -15,6 +15,9 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 from PIL import Image
 
+from splicetrail.report import result_caveat
+from splicetrail.verification.coherence import is_candidate_nfa
+
 # Region outline colours, cycled. Chosen to stay distinguishable on photos.
 _COLOURS = ("#e4572e", "#29b6f6", "#ffc914", "#76b041", "#c879ff", "#ff8fab")
 _MAX_SIDE = 900
@@ -73,6 +76,13 @@ def _nfa_text(log10_nfa: Optional[float]) -> str:
     return f"10<sup>{log10_nfa:.1f}</sup>"
 
 
+def _orientation_text(meta: Dict[str, Any]) -> str:
+    tag = meta.get("exif_orientation")
+    if tag is None:
+        return ""
+    return f"<br>EXIF orientation {html.escape(str(tag))}, not applied"
+
+
 def render_html(
     report: Dict[str, Any],
     source_image: np.ndarray,
@@ -89,22 +99,30 @@ def render_html(
         src_boxes.append({**region["source_bbox"], "colour": colour, "label": label})
         tgt_boxes.append({**region["target_bbox"], "colour": colour, "label": label})
         sb, tb = region["source_bbox"], region["target_bbox"]
+        nfa = region.get("log10_nfa")
+        # Reports from before schema 2.4 don't say.
+        candidate = region.get("candidate", is_candidate_nfa(nfa))
         rows.append(
             f'<tr><td><span class="swatch" style="background:{colour}"></span>{i + 1}</td>'
             f"<td>{sb['x']}, {sb['y']} &middot; {sb['width']}&times;{sb['height']}</td>"
             f"<td>{tb['x']}, {tb['y']} &middot; {tb['width']}&times;{tb['height']}</td>"
-            f"<td>{region['num_matches']}</td><td>{_nfa_text(region.get('log10_nfa'))}</td>"
+            f"<td>{region['num_matches']}</td><td>{_nfa_text(nfa)}{' (candidate)' if candidate else ''}</td>"
             f"<td>{_fmt_transform(region.get('color_transform'))}</td></tr>"
         )
 
     if regions:
         best = min(r["log10_nfa"] for r in regions)
         verdict = (
-            f'<p class="verdict hit">{len(regions)} copied region{"s" if len(regions) > 1 else ""} found. '
-            f"The strongest would be expected by chance {_nfa_text(best)} times in images with no copy.</p>"
+            f'<p class="verdict hit">{len(regions)} matching region{"s" if len(regions) > 1 else ""} found. '
+            f"Lowest NFA: {_nfa_text(best)}, a chance estimate that doesn't allow for repeated content.</p>"
         )
     else:
         verdict = '<p class="verdict miss">No region significant enough to report.</p>'
+    caveats = report.get("caveats") or [result_caveat(bool(regions))]
+    # quote=False: these are only ever text, and stay searchable as written.
+    verdict += "".join(
+        f'<p class="caveat">{html.escape(str(c), quote=False)}</p>' for c in caveats
+    )
 
     figures = [_figure(source_image, src_boxes, "Questioned image (source)")]
     if target_image is not None:
@@ -116,7 +134,7 @@ def render_html(
 
     table = (
         "<table><thead><tr><th>#</th><th>In questioned image (x, y &middot; size)</th>"
-        "<th>In reference image</th><th>Agreeing patches</th><th>Expected by chance</th>"
+        "<th>In reference image</th><th>Agreeing patches</th><th>Chance estimate (NFA)</th>"
         "<th>Color change (reference = M &middot; questioned + b)</th></tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table>"
         if rows
@@ -135,7 +153,8 @@ def render_html(
 
     inputs = report.get("inputs", {})
     meta_rows = "".join(
-        f"<tr><th>{html.escape(name)}</th><td>{html.escape(str(meta['path'])) if meta.get('path') else '&ndash;'}</td>"
+        f"<tr><th>{html.escape(name)}</th><td>{html.escape(str(meta['path'])) if meta.get('path') else '&ndash;'}"
+        f"{_orientation_text(meta)}</td>"
         f"<td class='mono'>{html.escape(str(meta.get('sha256') or ''))}</td></tr>"
         for name, meta in inputs.items()
         if meta
@@ -146,18 +165,18 @@ def render_html(
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SpliceTrail report</title>
+<title>SpliceTrail matching-region report</title>
 <style>
-:root {{ --bg: #fafaf8; --fg: #1d1d1b; --muted: #6b6b66; --line: #deded8; --hit: #b3261e; --ok: #2e7d32; }}
+:root {{ --bg: #fafaf8; --fg: #1d1d1b; --muted: #6b6b66; --line: #deded8; --hit: #b3261e; }}
 @media (prefers-color-scheme: dark) {{
-  :root {{ --bg: #161615; --fg: #ececea; --muted: #a1a19b; --line: #33332f; --hit: #ff8a80; --ok: #81c784; }}
+  :root {{ --bg: #161615; --fg: #ececea; --muted: #a1a19b; --line: #33332f; --hit: #ff8a80; }}
 }}
 body {{ background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, sans-serif; margin: 0 auto;
        max-width: 1100px; padding: 24px 16px 48px; }}
 h1 {{ font-size: 22px; margin: 0 0 4px; }} h2 {{ font-size: 16px; margin: 28px 0 8px; }}
 .sub, figcaption, .foot {{ color: var(--muted); font-size: 13px; }}
 .verdict {{ font-size: 17px; padding: 12px 14px; border-left: 4px solid; background: color-mix(in srgb, var(--line) 35%, transparent); }}
-.verdict.hit {{ border-color: var(--hit); }} .verdict.miss {{ border-color: var(--ok); }}
+.verdict.hit {{ border-color: var(--hit); }} .verdict.miss {{ border-color: var(--muted); }}
 .figs {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }}
 figure {{ margin: 0; }} .frame {{ position: relative; }}
 .frame img {{ display: block; width: 100%; height: auto; image-rendering: pixelated; }}
@@ -169,15 +188,16 @@ th, td {{ text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--lin
 .swatch {{ display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }}
 .table-wrap {{ overflow-x: auto; }}
 </style></head><body>
-<h1>Copied-region report</h1>
+<h1>Matching-region report</h1>
 <p class="sub">{html.escape(tool.get('name', 'splicetrail'))} {html.escape(str(tool.get('version', '')))} &middot; {html.escape(report.get('generated_at', ''))}</p>
 {verdict}
 <div class="figs">{''.join(figures)}</div>
 {'<h2>Regions</h2><div class="table-wrap">' + table + '</div>' if table else ''}
 {cue_html}
 <h2>Inputs</h2><div class="table-wrap"><table>{meta_rows}</table></div>
-<p class="foot">Settings: {html.escape(config)}. &ldquo;Expected by chance&rdquo; is the region's NFA: how many
-regions at least this good a search would turn up in images that share nothing. Content that is identical by
-design (logos, text, repeated patterns) can match for real; look before concluding.</p>
+<p class="foot">Settings: {html.escape(config)}. The chance estimate (NFA) is how many regions at
+least this good a search would turn up if chance matches were spread evenly over the images. Text, repeating patterns
+and blurred or smooth areas aren't, so it can be far too low there. A candidate is a region with an NFA above
+10<sup>-3</sup>.</p>
 </body></html>
 """

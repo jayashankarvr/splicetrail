@@ -22,6 +22,7 @@ from splicetrail import Config, ForensicsEngine  # noqa: E402
 import splicetrail.api as api  # noqa: E402
 from splicetrail.api import create_app  # noqa: E402
 from splicetrail.bench.synthetic import make_recolored_splice  # noqa: E402
+from splicetrail.search.index import ANNIndex  # noqa: E402
 
 KEY = "test-key-123"
 
@@ -1003,3 +1004,277 @@ def test_index_response_lists_evicted_targets(sample, tmp_path, monkeypatch):
         "second"
     ]
     assert len(os.listdir(tmp_path / "images")) == 1  # its saved image is dropped
+
+
+def test_health_answers_while_a_search_holds_the_index_lock(sample):
+    # The index lock is held for the whole nearest-neighbour search. One client
+    # context means one event loop, as in a real server: a handler that waits
+    # for that lock stalls the others too.
+    started, release = threading.Event(), threading.Event()
+    real = ANNIndex._resolve
+
+    def slow_resolve(self, *args):
+        started.set()
+        release.wait(5)
+        return real(self, *args)
+
+    took = {}
+
+    def probe(path):
+        t0 = time.monotonic()
+        assert client.get(path).status_code == 200, path
+        took[path] = time.monotonic() - t0
+
+    with TestClient(create_app()) as client:
+        _index(client, "a", sample.donor)
+        with mock.patch.object(ANNIndex, "_resolve", slow_resolve):
+            match = threading.Thread(
+                target=client.post,
+                args=("/match",),
+                kwargs={"files": {"file": _png(sample.tampered)}},
+            )
+            match.start()
+            assert started.wait(10)
+            probes = [
+                threading.Thread(target=probe, args=(path,))
+                for path in ("/health/ready", "/health", "/health/live", "/")
+            ]
+            for thread in probes:
+                thread.start()
+            for thread in probes:
+                thread.join(20)
+            release.set()
+            match.join(20)
+    assert len(took) == 4
+    assert all(seconds < 2 for seconds in took.values()), took
+
+
+# --- 10. a failed save leaves memory as it is on disk ------------------------
+
+
+def _ids(client):
+    return [t["image_id"] for t in client.get("/targets").json()["targets"]]
+
+
+def _files(directory):
+    return sorted(
+        str(p.relative_to(directory)) for p in directory.rglob("*") if p.is_file()
+    )
+
+
+def _failing_save():
+    return mock.patch.object(
+        ForensicsEngine, "save", side_effect=OSError("disk is full")
+    )
+
+
+def _post(client, image_id, image):
+    return client.post(
+        "/index", params={"image_id": image_id}, files={"file": _png(image)}
+    )
+
+
+@pytest.fixture
+def full_index(sample, tmp_path, monkeypatch):
+    """A server at its cap of two targets, a (the oldest) and b."""
+    monkeypatch.setenv("SPLICETRAIL_MAX_TARGETS", "2")
+    client = _persistent_app(monkeypatch, tmp_path, raise_server_exceptions=False)
+    _index(client, "a", sample.donor)
+    _index(client, "b", sample.donor[::-1].copy())
+    return client
+
+
+def _finds_a(client, sample):
+    body = client.post(
+        "/match", params={"target_ids": "a"}, files={"file": _png(sample.tampered)}
+    ).json()
+    return body["detected"] and body["unavailable_targets"] == []
+
+
+def test_delete_that_cannot_be_saved_is_undone(
+    full_index, sample, tmp_path, monkeypatch, caplog
+):
+    before = _files(tmp_path)
+    with _failing_save():
+        assert full_index.delete("/targets/a").status_code == 500
+    assert "disk is full" in caplog.text
+    assert _ids(full_index) == ["a", "b"]
+    assert _finds_a(full_index, sample)
+    assert _files(tmp_path) == before
+    assert _ids(_persistent_app(monkeypatch, tmp_path)) == ["a", "b"]
+    assert full_index.delete("/targets/a").status_code == 200
+    assert _ids(_persistent_app(monkeypatch, tmp_path)) == ["b"]
+
+
+@pytest.mark.parametrize("failing", ["save", "index"])
+def test_failed_index_brings_evicted_targets_back(
+    failing, full_index, sample, tmp_path, monkeypatch, caplog
+):
+    before = _files(tmp_path)
+    broken = (
+        _failing_save()
+        if failing == "save"
+        # Runs after the eviction.
+        else mock.patch.object(ANNIndex, "add", side_effect=OSError("disk is full"))
+    )
+    with broken:
+        assert _post(full_index, "c", sample.tampered).status_code == 500
+    assert "disk is full" in caplog.text
+    assert _ids(full_index) == ["a", "b"]
+    assert _finds_a(full_index, sample)
+    assert _files(tmp_path) == before
+    assert _ids(_persistent_app(monkeypatch, tmp_path)) == ["a", "b"]
+    # Still the same order, so the same target goes next.
+    assert _post(full_index, "c", sample.tampered).json()["evicted"] == ["a"]
+    assert _ids(full_index) == ["b", "c"]
+    assert _ids(_persistent_app(monkeypatch, tmp_path)) == ["b", "c"]
+
+
+def test_index_is_only_reloaded_when_targets_were_lost(
+    full_index, sample, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("SPLICETRAIL_MAX_TARGETS", "3")
+    client = _persistent_app(monkeypatch, tmp_path, raise_server_exceptions=False)
+    before = _files(tmp_path)
+    with mock.patch.object(api.IndexStore, "load") as load:
+        assert _post(client, "a", sample.donor).status_code == 409
+        assert client.post("/index", files={"file": ("x.png", b"x")}).status_code == 400
+        assert client.delete("/targets/nope").status_code == 404
+        with _failing_save():
+            assert _post(client, "c", sample.tampered).status_code == 500
+    assert not load.called
+    assert _ids(client) == ["a", "b"]
+    assert _files(tmp_path) == before  # the new target's image is gone too
+
+
+def test_image_that_cannot_be_written_leaves_no_file(full_index, sample, tmp_path):
+    before = _files(tmp_path)
+
+    def half_written(self, path, **kwargs):
+        with open(path, "wb") as f:
+            f.write(b"half")
+        raise OSError("disk is full")
+
+    upload = _png(sample.tampered)
+    with mock.patch.object(Image.Image, "save", half_written):
+        r = full_index.post("/index", files={"file": upload})
+    assert r.status_code == 500
+    assert _files(tmp_path) == before
+    assert _ids(full_index) == ["a", "b"]
+
+
+def test_queued_match_uses_the_reloaded_index(full_index, sample):
+    # The match arrives while a delete is failing; the target it asks for is
+    # out of memory at that moment and back when the match gets its turn.
+    saving, release = threading.Event(), threading.Event()
+
+    def slow_failing_save(self, *args, **kwargs):
+        saving.set()
+        release.wait(10)
+        raise OSError("disk is full")
+
+    results = {}
+
+    def run(name, call, *args, **kwargs):
+        thread = threading.Thread(
+            target=lambda: results.setdefault(name, call(*args, **kwargs))
+        )
+        thread.start()
+        return thread
+
+    queued = threading.Event()
+    real_decode = api._decode_with_rotation
+
+    def decode(*args):
+        queued.set()
+        return real_decode(*args)
+
+    upload = {"file": _png(sample.tampered)}
+    with mock.patch.object(ForensicsEngine, "save", slow_failing_save):
+        with mock.patch.object(api, "_decode_with_rotation", decode):
+            delete = run("delete", full_index.delete, "/targets/a")
+            assert saving.wait(10)
+            matches = [
+                run("all", full_index.post, "/match", files=upload),
+                run(
+                    "only",
+                    full_index.post,
+                    "/match",
+                    params={"target_ids": "a"},
+                    files=upload,
+                ),
+            ]
+            assert queued.wait(10)
+            time.sleep(0.5)  # both are waiting for the engine now
+            release.set()
+            for thread in [delete, *matches]:
+                thread.join(30)
+    assert results["delete"].status_code == 500
+    for name in ("all", "only"):
+        assert results[name].status_code == 200, name
+        body = results[name].json()
+        assert body["detected"], name
+        assert body["coherent_regions"][0]["image_id"] == "a"
+
+
+@pytest.mark.parametrize("write", ["delete", "index"])
+@pytest.mark.parametrize("trouble", ["unreadable", "gone"])
+def test_writes_wait_until_the_saved_index_can_be_reloaded(
+    write, trouble, full_index, sample, tmp_path, monkeypatch, caplog
+):
+    before = _files(tmp_path)
+    pointer = tmp_path / "CURRENT"
+    if trouble == "unreadable":
+        broken = mock.patch.object(
+            api.IndexStore, "load", side_effect=OSError("can't read it back")
+        )
+    else:  # as when the volume is unmounted: not the same as "nothing saved yet"
+        broken = mock.patch.object(api.IndexStore, "_current", return_value=None)
+
+    with broken:
+        with _failing_save():
+            r = (
+                full_index.delete("/targets/a")
+                if write == "delete"
+                else _post(full_index, "c", sample.tampered)
+            )
+        # The error that started it is the one reported.
+        assert r.status_code == 500
+        reported = [m for m in caplog.records if m.getMessage().startswith("request ")]
+        assert len(reported) == 1
+        assert "disk is full" in str(reported[0].exc_info[1])
+
+        # Matches go on from memory; the disk works again, but a save now would
+        # make the loss permanent.
+        assert _ids(full_index) == ["b"]
+        r = full_index.post("/match", files={"file": _png(sample.tampered)})
+        assert r.status_code == 200
+        assert full_index.delete("/targets/b").status_code == 503
+        assert _post(full_index, "d", sample.donor).status_code == 503
+        assert _ids(full_index) == ["b"]
+        assert _files(tmp_path) == before and pointer.exists()
+
+    assert full_index.delete("/targets/b").status_code == 200
+    assert _ids(full_index) == ["a"]
+    assert _finds_a(full_index, sample)
+    assert _ids(_persistent_app(monkeypatch, tmp_path)) == ["a"]
+    assert "reload" in caplog.text
+
+
+def test_failed_cleanup_does_not_fail_a_committed_save(
+    full_index, sample, tmp_path, monkeypatch, caplog
+):
+    with mock.patch.object(
+        api.IndexStore, "_prune", side_effect=PermissionError("can't list it")
+    ):
+        r = _post(full_index, "c", sample.tampered)
+        assert r.status_code == 200 and r.json()["evicted"] == ["a"]
+        assert full_index.delete("/targets/b").status_code == 200
+    assert "can't list it" in caplog.text
+    assert _ids(full_index) == ["c"]
+    restarted = _persistent_app(monkeypatch, tmp_path)
+    assert restarted.get("/targets").json()["targets"][0]["image_available"]
+    assert _ids(restarted) == ["c"]
+    # The next save catches up on the cleanup.
+    _index(full_index, "d", sample.donor)
+    assert len(os.listdir(tmp_path / "images")) == 2

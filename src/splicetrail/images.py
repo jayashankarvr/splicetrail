@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import List, Optional, Union
+from typing import List, Optional, Sequence, Tuple, Union
 
 import numpy as np
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 
 # What a folder scan picks up; the REST API accepts the same formats.
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp")
+_ORIENTATION = 0x0112  # EXIF tag; ExifTags has no name for it in Pillow 9.1
 
 
 def to_uint8(image: np.ndarray) -> np.ndarray:
@@ -88,6 +89,7 @@ def as_rgb(image: Image.Image, fit_depth: bool = True) -> np.ndarray:
     ``fit_depth=False`` reads 16-bit files as 0..65535 whatever range they use;
     hashing needs that, see ``to_uint8``.
     """
+    image.load()  # turns a TIFF with a rotation tag; Pillow 9 has its old size until then
     if image.mode.startswith("I") or image.mode == "F":
         grey = np.asarray(image)
         if image.mode.startswith("I;16"):
@@ -107,8 +109,53 @@ def as_rgb(image: Image.Image, fit_depth: bool = True) -> np.ndarray:
 
 def load_image(path: str, fit_depth: bool = True) -> np.ndarray:
     """Load an image file as an RGB uint8 array; ``fit_depth`` as in ``as_rgb``."""
-    with Image.open(path) as image:
-        return as_rgb(image, fit_depth)
+    return load_with_rotation(path, fit_depth)[0]
+
+
+def load_with_rotation(
+    path: str, fit_depth: bool = True
+) -> Tuple[np.ndarray, Optional[int]]:
+    """``load_image`` plus the file's ``rotation_tag``."""
+    # Not Image.open(path): given a name, Pillow 13 maps uncompressed TIFFs into
+    # memory and scrambles the ones with a rotation tag.
+    with open(path, "rb") as f:
+        try:
+            image = Image.open(f)
+        except UnidentifiedImageError:  # its message names the file object
+            raise UnidentifiedImageError(
+                f"cannot identify image file {str(path)!r}"
+            ) from None
+        with image:
+            return as_rgb(image, fit_depth), rotation_tag(image)
+
+
+def rotation_tag(image: Image.Image) -> Optional[int]:
+    """The EXIF orientation (2..8) a viewer would apply to these pixels, else None.
+
+    SpliceTrail reads pixels as stored and only warns about the tag: turning them
+    would put them out of step with the indexes people already have.
+    """
+    # Pillow turns TIFFs itself while decoding, and older versions leave the tag in.
+    if image.format == "TIFF":
+        return None
+    try:
+        tag = image.getexif().get(_ORIENTATION)
+    except Exception:  # damaged EXIF raises all sorts, and the pixels are fine
+        return None
+    return tag if isinstance(tag, int) and 2 <= tag <= 8 else None
+
+
+def rotation_warning(names: Sequence[str]) -> str:
+    """One line about images whose rotation tag isn't applied, naming a few."""
+    shown = ", ".join(names[:3])
+    if len(names) > 3:
+        shown += f" and {len(names) - 3} more"
+    count = "1 image has" if len(names) == 1 else f"{len(names)} images have"
+    return (
+        f"{count} an EXIF rotation tag, which isn't applied: {shown}. Pixels are read "
+        "as stored, so copies can be missed and coordinates are for the unturned "
+        "image. Save such images with the rotation applied, then index and match again."
+    )
 
 
 def find_images(

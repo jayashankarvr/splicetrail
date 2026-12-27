@@ -508,7 +508,9 @@ def manifest(path: str) -> List[SpliceSample]:
             tampered = _read_rgb(base / row["tampered"])
             mask_path = (row.get("mask") or "").strip()
             if mask_path:
-                mask = np.asarray(Image.open(base / mask_path).convert("L")) > 127
+                # Opened here for the reason given in images.load_with_rotation.
+                with open(base / mask_path, "rb") as mask_file:
+                    mask = np.asarray(Image.open(mask_file).convert("L")) > 127
             else:
                 mask = np.zeros(tampered.shape[:2], dtype=bool)
             label = (

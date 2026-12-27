@@ -265,3 +265,33 @@ class TestResidual:
         loaded = ForensicsEngine.load(str(tmp_path / "bundle"))
         flat = np.full((64, 64, 3), 128, dtype=np.uint8)
         assert loaded.match(flat).stats["skipped_targets"] == []
+
+
+@pytest.mark.parametrize("config", [{}, {"thorough": True}])
+@pytest.mark.parametrize("step", ["index", "file"])
+def test_failed_indexing_leaves_the_id_free(
+    splice, tmp_path, monkeypatch, config, step
+):
+    from splicetrail import Config
+    from splicetrail.search.index import ANNIndex
+
+    engine = ForensicsEngine(Config(max_targets=2, **config))
+    engine.index_target(splice.tampered, "other")
+    size = engine.index.size
+
+    def out_of_memory(*args):
+        raise MemoryError
+
+    with monkeypatch.context() as patched:
+        if step == "index":  # the vectors are in, then training runs out of memory
+            patched.setattr(ANNIndex, "_train_ivfpq", out_of_memory)
+            engine.index._trained, engine.index.train_size = False, 1
+        else:
+            patched.setattr("splicetrail.engine.sha256_file", out_of_memory)
+        with pytest.raises(MemoryError):
+            engine.index_target(splice.donor, "donor", image_path="donor.png")
+    engine.index._trained = True
+    assert engine.target_ids == engine.index.image_ids == ["other"]
+    assert engine.index.size == engine.index._index.ntotal == size
+    engine.index_target(splice.donor, "donor")
+    assert engine.match(splice.tampered, target_ids=["donor"]).significant_regions
