@@ -132,6 +132,15 @@ NFA < 1 (`Config.max_nfa`); those above 10^-3 are only candidates
 rate instead, which can let in one with an NFA above 1; their
 output marks those as candidates too.
 
+`region.repeated` marks significant regions whose content fits another place in
+the same target about as well, as text, blurred areas and textures do. Their NFA
+shows nothing, so outputs call them "repeated, printed or smooth content, not
+judged" but never leave them out. `region.rival_log10_nfa` is the score behind
+it: the NFA again, with the chance rate raised to the share of the region's
+patches that agree on the best competing place. To act only on regions that pass
+both, use `[r for r in result.significant_regions if not r.repeated]`. Copy-move
+(`match_self`) has this test built into its NFA.
+
 Individual `Match` objects carry a `probability`, which is a per-patch
 chi-square goodness-of-fit p-value. It's a pre-filter, not evidence on its own:
 small patches fit each other by chance all the time.
@@ -332,7 +341,8 @@ write_report(report, "report.json")
 In the report, `result.detected` says whether a significant region was found.
 `result.match_found` is true as soon as any single patch matched, which happens
 with unrelated images too, so don't use it as the verdict. `caveats` lists what
-the result doesn't show, and each region has `candidate` (NFA above 10^-3). An
+the result doesn't show, and each region has `candidate` (NFA above 10^-3)
+and `repeated` (not judged, see above). An
 input whose rotation tag wasn't applied has `exif_orientation`.
 
 #### Save and Load an Index
@@ -720,9 +730,12 @@ geometric distortion.
 - **Unrelated images can match with a very low NFA** where both hold text in the
   same font, repeating patterns, or strongly blurred or smooth areas. The NFA
   assumes that chance matches are spread evenly over the image, and there they
-  aren't. In the `lookalikes` benchmark 20 of 20 pairs of unrelated text pages
-  matched and so did 20 of 20 blurred pairs, with log10 NFA down to -15 and -16.
-  An earlier check on 4 pairs of larger pages reached -28. Look at both regions before concluding.
+  aren't. Regions like that are marked as not judged (`region.repeated`), which
+  covers all 20 unrelated text pairs and all 20 blurred pairs that match in the
+  `lookalikes` benchmark. Two images of the same regular pattern can still pass
+  unmarked. The mark also falls on real copies of such content: 14 of
+  99 copies found between real photos (JPEG quality 75) got it.
+  Look at both regions before concluding.
 - **Finding nothing doesn't show that nothing was copied.** Small, flat, heavily
   compressed, resized and turned copies are missed more often, and sometimes
   plain ones are too.
@@ -781,21 +794,23 @@ at the same quality no region landed beside the splice. Synthetic data is a sani
 dataset.
 
 **Look-alikes** (128x128 pairs, 20 unrelated and 20 with a 72x48 block really
-copied, per kind; regions with NFA < 10^-3, and a copy counts as found only with
+copied, per kind; regions with NFA < 10^-3
+that aren't marked as repeated, and a copy counts as found only with
 its right place in the donor;
 `python -m splicetrail.bench.runner --dataset lookalikes --n 20 --negatives 20 --no-baselines`):
 
 | | Unrelated pairs with an alarm | Lowest log10 NFA there | Copies found |
 |---|---|---|---|
-| Text, same font and size | 20 of 20 | -15.4 | 20 of 20 |
-| Blurred by 3 px, no noise after it | 20 of 20 | -15.9 | 20 of 20 |
-| Smooth shading with sensor noise | 0 of 20 | 0.9 | 3 of 20 |
+| Text, same font and size | 0 of 20 | -15.4 | 20 of 20 |
+| Blurred by 3 px, no noise after it | 0 of 20 | -15.9 | 20 of 20 |
+| Smooth shading with sensor noise | 0 of 20 | 0.9 | 0 of 20 |
 | Weaves with periods 5-15% apart | 0 of 20 | 5.9 | - |
 | The same weave, shifted | 20 of 20 | -931 | - |
 
-Weaves have no copies: a block of one fits it in many places. The first two rows
-are the known limit above, and the test suite tracks them as expected failures.
-Most copies of smooth content are missed. In the last row the pixels really do agree, so a match there
+The lowest NFA counts marked regions too: without the mark, all 20 pairs in each of
+the first two rows would raise an alarm. Copies of smooth content are missed: 3 of
+20 reach NFA < 10^-3, and all three are marked. Weaves have no copies, since a
+block of one fits it in many places. In the last row the pixels really do agree, so a match there
 is not an error of the score, but it doesn't show copying either.
 
 **CASIA v2** (real cross-image splices with their actual donor images; 40

@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 from PIL import Image
 
-from splicetrail.report import result_caveat
+from splicetrail.report import REPEATED_LABEL, result_caveat
 from splicetrail.verification.coherence import is_candidate_nfa
 
 # Region outline colours, cycled. Chosen to stay distinguishable on photos.
@@ -102,19 +102,25 @@ def render_html(
         nfa = region.get("log10_nfa")
         # Reports from before schema 2.4 don't say.
         candidate = region.get("candidate", is_candidate_nfa(nfa))
+        mark = " (candidate)" if candidate else ""
+        if region.get("repeated"):
+            mark = f" ({REPEATED_LABEL})"
         rows.append(
             f'<tr><td><span class="swatch" style="background:{colour}"></span>{i + 1}</td>'
             f"<td>{sb['x']}, {sb['y']} &middot; {sb['width']}&times;{sb['height']}</td>"
             f"<td>{tb['x']}, {tb['y']} &middot; {tb['width']}&times;{tb['height']}</td>"
-            f"<td>{region['num_matches']}</td><td>{_nfa_text(nfa)}{' (candidate)' if candidate else ''}</td>"
+            f"<td>{region['num_matches']}</td><td>{_nfa_text(nfa)}{mark}</td>"
             f"<td>{_fmt_transform(region.get('color_transform'))}</td></tr>"
         )
 
     if regions:
         best = min(r["log10_nfa"] for r in regions)
+        count = sum(bool(r.get("repeated")) for r in regions)
+        unjudged = f"{count} not judged: {REPEATED_LABEL.rsplit(',', 1)[0]}. "
+        unjudged = unjudged if count else ""
         verdict = (
             f'<p class="verdict hit">{len(regions)} matching region{"s" if len(regions) > 1 else ""} found. '
-            f"Lowest NFA: {_nfa_text(best)}, a chance estimate that doesn't allow for repeated content.</p>"
+            f"{unjudged}Lowest NFA: {_nfa_text(best)}, a chance estimate that doesn't allow for repeated content.</p>"
         )
     else:
         verdict = '<p class="verdict miss">No region significant enough to report.</p>'

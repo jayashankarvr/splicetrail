@@ -37,11 +37,12 @@ class RegionRecord:
     on_splice: bool  # footprint mostly inside the ground-truth mask
     # Points at the place the copy was cut from; True where that isn't recorded.
     right_source: bool = True
+    repeated: bool = False  # CoherentRegion.repeated
 
     @property
     def strong(self) -> bool:
-        """Reported as a match, not only as a candidate."""
-        return not is_candidate_nfa(self.log10_nfa)
+        """Reported as a match, not only as a candidate or as repeated content."""
+        return not self.repeated and not is_candidate_nfa(self.log10_nfa)
 
 
 @dataclass
@@ -113,6 +114,7 @@ def score_samples(
                     float(cast(float, region.log10_nfa)),
                     bool(inside >= HIT_OVERLAP),
                     _points_at_source(region, sample.params or {}),
+                    region.repeated,
                 )
             )
         assert result.localization is not None  # match/match_self always set it

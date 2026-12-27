@@ -36,7 +36,7 @@ from splicetrail.engine import _env_float, _env_int
 from splicetrail.exceptions import DependencyError, ImageError, TargetExistsError
 from splicetrail.images import as_rgb, rotation_tag, rotation_warning
 from splicetrail.jpeg import sigma_from_tables
-from splicetrail.report import region_offset, result_caveat
+from splicetrail.report import region_offset, result_caveats
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +90,10 @@ class CoherentRegionInfo(BaseModel):
     log10_nfa: Optional[float] = None  # a chance estimate, see docs/API.md
     significant: bool
     candidate: bool = False  # significant, but NFA above 1e-3
+    # The NFA against the best competing place in the target; null for copy-move.
+    rival_log10_nfa: Optional[float] = None
+    # Significant, but not by rival_log10_nfa: repeated, printed or smooth content.
+    repeated: bool = False
     source_bbox: Dict[str, int]
     target_bbox: Dict[str, int]
     mirrored: bool = False
@@ -1065,6 +1069,8 @@ def create_app(
                         log10_nfa=region.log10_nfa,
                         significant=region.significant,
                         candidate=region.candidate,
+                        rival_log10_nfa=region.rival_log10_nfa,
+                        repeated=region.repeated,
                         source_bbox={
                             "x": region.source_bbox[0],
                             "y": region.source_bbox[1],
@@ -1103,7 +1109,7 @@ def create_app(
                         + [s["image_id"] for s in result.stats["skipped_targets"]]
                     )
                 ),
-                caveats=[result_caveat(bool(result.significant_regions))],
+                caveats=result_caveats(result.significant_regions),
                 warnings=warnings,
             )
 

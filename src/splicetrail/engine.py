@@ -67,6 +67,7 @@ from splicetrail.verification.coherence import (
     cluster_offsets,
     find_rigid_regions,
     make_region,
+    rotate_points,
 )
 from splicetrail.verification.nfa import log10_nfa, overlap_factor
 from splicetrail.verification.probability import ProbabilityModel
@@ -785,8 +786,7 @@ class ForensicsEngine:
         for result in results:
             for region in result.coherent_regions:
                 assert region.log10_nfa is not None  # every returned region is scored
-                region.log10_nfa += float(np.log10(factor))
-                region.n_tests = (region.n_tests or 0.0) * factor
+                region.scale_tests(factor)
             regions.extend(result.coherent_regions)
         regions = _drop_duplicate_regions(regions)
         matches = MatchList.concat([cast(MatchList, r.matches) for r in results])
@@ -1072,8 +1072,7 @@ class ForensicsEngine:
                     int(round(bh / scale)),
                 )
                 region.mirrored, region.source_scale = mirrored, scale
-                region.log10_nfa += float(np.log10(n_passes))
-                region.n_tests *= n_passes
+                region.scale_tests(n_passes)
             regions.extend(result.coherent_regions)
         matches = MatchList.concat([result.matches for result, *_ in passes])
         regions = _drop_duplicate_regions(regions)
@@ -1543,6 +1542,20 @@ class ForensicsEngine:
                     candidates, np.nonzero(in_box)[0], offset, image_id
                 )
                 p = max(p, float(region.rivals[:, 2].max(initial=0.0)))
+            else:
+                rivals = self._competing_offsets(
+                    candidates,
+                    np.nonzero(in_box)[0],
+                    offset,
+                    image_id,
+                    region=region,
+                )
+                region.rival_log10_nfa = log10_nfa(
+                    k / overlap,
+                    n / overlap,
+                    max(p, float(rivals[:, 2].max(initial=0.0))),
+                    n_tests,
+                )
             region.log10_nfa = log10_nfa(k / overlap, n / overlap, p, n_tests)
             region.max_log10_nfa = max_log10_nfa
             region.n_tests = n_tests
@@ -1551,8 +1564,28 @@ class ForensicsEngine:
         regions.sort(key=lambda r: (r.log10_nfa, -len(r.matches)))
         return regions
 
+    def _lands_elsewhere(self, matches: MatchList, rows, region) -> np.ndarray:
+        """Which of the matches ``rows`` lead to another place in the target than ``region`` does.
+
+        A copy also matches its own source in the target's shrunk levels, and a
+        rotated one at a different offset for every patch. Neither competes with
+        it, so compare places in the full-size target rather than offsets.
+        """
+        src, tgt = matches.src_xy[rows], matches.tgt_xy[rows]
+        half = (self._footprint() - 1) / 2.0
+        own_scale = region.matches[0].target_scale
+        offset = np.asarray(region.offset, dtype=float)
+        if self.config.rotation_invariant:
+            centres = rotate_points(src + half, region.rotation)
+            expected = centres + offset - half
+        else:
+            expected = (src + offset) / own_scale
+        distance = np.abs(tgt - expected).max(axis=1)
+        slack = self.config.coherence_offset_tolerance + 3
+        return np.asarray(distance > slack / np.minimum(matches.scale[rows], own_scale))
+
     def _competing_offsets(
-        self, candidates, box: np.ndarray, offset, image_id: str
+        self, candidates, box: np.ndarray, offset, image_id: str, region=None
     ) -> np.ndarray:
         """Other offsets the region's patches agree on, as rows of (dx, dy, share of patches).
 
@@ -1561,9 +1594,12 @@ class ForensicsEngine:
         chance rate calls that a copy. A copy-move gives one dominant offset.
         So the chance rate for a region is at least the support its own patches
         give the best competing offset (outside a small neighbourhood of its own),
-        a region-level version of Lowe's ratio test. Only used for self-matching:
-        it cut false regions on real photos ~100x there, while for two-image
-        searches it cost recall and bought nothing.
+        a region-level version of Lowe's ratio test. For self-matching it decides
+        the NFA itself: it cut false regions on real photos ~100x there. Across
+        images it cost recall, so there it only gives ``rival_log10_nfa``.
+
+        With ``region``, matches compete by where they land in the target
+        (``_lands_elsewhere``), not by the distance between offsets.
         """
         none = np.zeros((0, 3))
         if len(box) == 0:
@@ -1575,7 +1611,11 @@ class ForensicsEngine:
         )[0]
         if len(rows) == 0:
             return none
-        far = rows[np.abs(offsets[rows] - np.array(offset)).max(axis=1) > tol + 3]
+        if region is None:
+            distance = np.abs(offsets[rows] - np.array(offset)).max(axis=1)
+            far = rows[distance > tol + 3]
+        else:
+            far = rows[self._lands_elsewhere(candidates.matches, rows, region)]
         if len(far) == 0:
             return none
         cell = 2 * tol + 1

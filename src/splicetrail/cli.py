@@ -19,7 +19,7 @@ from splicetrail.engine import ForensicsEngine, Config
 from splicetrail.exceptions import ConfigurationError, DependencyError
 from splicetrail.images import find_images, load_with_rotation, rotation_warning
 from splicetrail.jpeg import quantization_sigma
-from splicetrail.report import result_caveat
+from splicetrail.report import REPEATED_LABEL, result_caveats
 from splicetrail.verification.coherence import is_candidate_nfa
 
 
@@ -161,13 +161,16 @@ def warn_rotated(paths: List[str]) -> None:
         click.echo(f"\nWarning: {warning}", err=True)
 
 
-def nfa_text(log10_nfa: float) -> str:
+def nfa_text(log10_nfa: float, repeated: bool = False) -> str:
     mark = " (candidate)" if is_candidate_nfa(log10_nfa) else ""
+    if repeated:
+        mark = f" ({REPEATED_LABEL})"
     return f"log10 NFA {log10_nfa:.1f}{mark}"
 
 
-def echo_caveat(found: bool) -> None:
-    click.echo(f"\n{result_caveat(found)}")
+def echo_caveats(regions) -> None:
+    for caveat in result_caveats(regions):
+        click.echo(f"\n{caveat}")
 
 
 def echo_regions(result, limit: int = 5) -> None:
@@ -177,17 +180,19 @@ def echo_regions(result, limit: int = 5) -> None:
         click.echo(
             "\nNo significant matching region found (no region with NFA < max_nfa)."
         )
-        echo_caveat(False)
+        echo_caveats([])
         return
-    click.echo(f"\nSignificant regions: {len(significant)}")
+    unjudged = sum(r.repeated for r in significant)
+    note = f" ({unjudged} not judged, see below)" if unjudged else ""
+    click.echo(f"\nSignificant regions: {len(significant)}{note}")
     for region in significant[:limit]:
         x, y, w, h = region.source_bbox
         tx, ty, tw, th = region.target_bbox
         click.echo(
             f"  {region.image_id}: source ({x},{y}) {w}x{h} -> target ({tx},{ty}) {tw}x{th}, "
-            f"{len(region.matches)} patches, {nfa_text(region.log10_nfa)}"
+            f"{len(region.matches)} patches, {nfa_text(region.log10_nfa, region.repeated)}"
         )
-    echo_caveat(True)
+    echo_caveats(significant)
 
 
 THRESHOLD_HELP = "Per-patch fit p-value floor (0-1); default from config"
@@ -427,6 +432,8 @@ def scan(index_file: str, sources, fdr: float):
 
     It can also select a region whose NFA is above 1, which a single search
     wouldn't report. Regions marked (candidate) have an NFA above 0.001.
+    Those marked "not judged" hold repeated, printed or smooth content that fits
+    another place in the matched image about as well.
     """
     from splicetrail.verification.nfa import fdr_select
 
@@ -459,9 +466,9 @@ def scan(index_file: str, sources, fdr: float):
         x, y, w, h = region.source_bbox
         click.echo(
             f"  {owner[id(region)]}: ({x},{y}) {w}x{h} <- {region.image_id}, "
-            f"{len(region.matches)} patches, {nfa_text(region.log10_nfa)}"
+            f"{len(region.matches)} patches, {nfa_text(region.log10_nfa, region.repeated)}"
         )
-    echo_caveat(bool(selected))
+    echo_caveats(selected)
     skipped = {
         s["image_id"]: s
         for res in results.values()
@@ -544,9 +551,9 @@ def provenance(
         what = "duplicated within" if link.a == link.b else "shared by"
         pair = link.a if link.a == link.b else f"{link.a} <-> {link.b}"
         click.echo(
-            f"  {len(link.regions)} region(s) {what} {pair}, best {nfa_text(link.log10_nfa)}"
+            f"  {len(link.regions)} region(s) {what} {pair}, best {nfa_text(link.log10_nfa, link.repeated)}"
         )
-    echo_caveat(bool(links))
+    echo_caveats([r for link in links for r in link.regions])
     warn_rotated(rotated)
     if json_output:
         with open(json_output, "w") as f:

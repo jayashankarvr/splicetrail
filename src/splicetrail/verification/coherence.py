@@ -45,11 +45,24 @@ class CoherentRegion:
     # Region hypotheses tried in the search that produced this region; NFA is
     # n_tests times the region's own p-value (used for FDR across searches).
     n_tests: Optional[float] = None
+    # Across images: the NFA again, with the chance rate raised to the share of
+    # the region's own patches that agree on its best competing offset. None for
+    # copy-move, where log10_nfa has that built in.
+    rival_log10_nfa: Optional[float] = None
     # Copy-move only, for scoring again once other copies are known: the k, n and
     # p of the region test before the repeated-texture test raised p, and the
     # offsets that test held against the region as rows of (dx, dy, rate).
     support: Optional[Tuple[float, float, float]] = None
     rivals: Optional[np.ndarray] = None
+
+    def scale_tests(self, factor: float) -> None:
+        """Account for ``factor`` times as many hypotheses in every score."""
+        shift = float(np.log10(factor))
+        if self.log10_nfa is not None:
+            self.log10_nfa += shift
+        if self.rival_log10_nfa is not None:
+            self.rival_log10_nfa += shift
+        self.n_tests = (self.n_tests or 0.0) * factor
 
     @property
     def log10_p(self) -> Optional[float]:
@@ -62,6 +75,19 @@ class CoherentRegion:
     def significant(self) -> bool:
         """True when the region's NFA is below the threshold (NFA < 1 by default)."""
         return self.log10_nfa is not None and self.log10_nfa < self.max_log10_nfa
+
+    @property
+    def repeated(self) -> bool:
+        """Significant, but its content fits about as well at another offset.
+
+        Text, repeating patterns and blurred areas do that between unrelated
+        images too, so the NFA says nothing about whether this was copied.
+        """
+        return (
+            self.significant
+            and self.rival_log10_nfa is not None
+            and self.rival_log10_nfa >= self.max_log10_nfa
+        )
 
     @property
     def candidate(self) -> bool:
@@ -222,7 +248,7 @@ def _wrap(angle: np.ndarray) -> np.ndarray:
     return (angle + np.pi) % (2 * np.pi) - np.pi
 
 
-def _rotate(points: np.ndarray, theta: float) -> np.ndarray:
+def rotate_points(points: np.ndarray, theta: float) -> np.ndarray:
     c, s = np.cos(theta), np.sin(theta)
     return np.stack(
         [c * points[:, 0] - s * points[:, 1], s * points[:, 0] + c * points[:, 1]],
@@ -285,7 +311,7 @@ def find_rigid_regions(
             # A window narrower than a full turn never visits a match twice.
             cand = ext_idx[lo:hi]
             cand = cand[alive[cand]]
-            pred = _rotate(src[cand], theta) + shift
+            pred = rotate_points(src[cand], theta) + shift
             return np.asarray(cand[np.abs(pred - tgt[cand]).max(axis=1) <= slack])
 
         while alive.sum() >= min_cluster_size and found < max_regions:
@@ -295,7 +321,7 @@ def find_rigid_regions(
                 remaining, min(seeds, len(remaining)), replace=False
             ):
                 theta = rot[seed]
-                shift = tgt[seed] - _rotate(src[seed : seed + 1], theta)[0]
+                shift = tgt[seed] - rotate_points(src[seed : seed + 1], theta)[0]
                 members = agreeing(seed, theta, shift, 2 * tol + 2)
                 if best is None or len(members) > len(best):
                     best = members
@@ -309,7 +335,7 @@ def find_rigid_regions(
             )
             shift = (
                 tgt[best].mean(axis=0)
-                - _rotate(src[best].mean(axis=0)[None, :], theta)[0]
+                - rotate_points(src[best].mean(axis=0)[None, :], theta)[0]
             )
             inliers = agreeing(-1, theta, shift, tol)
             if len(inliers) < min_cluster_size:
