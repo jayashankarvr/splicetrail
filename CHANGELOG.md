@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Benchmark set of unrelated images that look alike** (`splicetrail.bench.runner --dataset lookalikes`): text pages, blurred images, smooth shading and weaves, next to true copies of the first three, with alarms and copies found per kind. 20 of 20 unrelated text pairs and 20 of 20 blurred pairs raise an alarm at NFA < 10^-3 today; the test suite runs the same pairs and marks those two as known failures. Matching itself is unchanged.
+
 ## [0.4.3] - 2026-12-27
 
 ### Added

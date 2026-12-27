@@ -6,6 +6,7 @@ to matching defaults should be checked here.
 Usage:
     python -m splicetrail.bench.runner --n 40 --grade 0.15
     python -m splicetrail.bench.runner --dataset photos --n 60 --negatives 60 --calibrate
+    python -m splicetrail.bench.runner --dataset lookalikes --n 20 --negatives 20 --no-baselines
     python -m splicetrail.bench.runner --dataset casia2 --n 300 --negatives 300 --calibrate --json out.json
     python -m splicetrail.bench.runner --dataset casia2 --n 40 --negatives 40 --query-scales 1.0 0.75 0.5
     python -m splicetrail.bench.runner --dataset photos --n 20 --negatives 20 --thorough
@@ -148,6 +149,10 @@ def _dataset_kwargs(args) -> Dict:
             tone_curve_strength=args.curve,
             **geometry,
         )
+    if args.dataset == "lookalikes":  # n and negatives count per family
+        return dict(
+            n=args.n, negatives=args.negatives, jpeg_quality=args.jpeg, seed=args.seed
+        )
     if args.dataset == "coverage":  # copy-move by nature
         return dict(root=args.root, n=args.n, negatives=args.negatives, seed=args.seed)
     if args.dataset == "comofod":
@@ -189,7 +194,15 @@ def main(argv=None):
     p.add_argument(
         "--dataset",
         default="synthetic",
-        choices=["synthetic", "photos", "casia2", "coverage", "comofod", "manifest"],
+        choices=[
+            "synthetic",
+            "photos",
+            "lookalikes",
+            "casia2",
+            "coverage",
+            "comofod",
+            "manifest",
+        ],
     )
     p.add_argument(
         "--task",
@@ -209,10 +222,16 @@ def main(argv=None):
         help="comofod only: one kind of copy-move",
     )
     p.add_argument(
-        "--n", type=int, default=40, help="number of positive (spliced) samples"
+        "--n",
+        type=int,
+        default=40,
+        help="number of positive (spliced) samples (lookalikes: per family)",
     )
     p.add_argument(
-        "--negatives", type=int, default=20, help="number of negative (unrelated) pairs"
+        "--negatives",
+        type=int,
+        default=20,
+        help="number of negative (unrelated) pairs (lookalikes: per family)",
     )
     p.add_argument("--image-size", type=int, default=96, help="synthetic only")
     p.add_argument("--fragment-size", type=int, default=24, help="synthetic only")
@@ -226,7 +245,7 @@ def main(argv=None):
         "--jpeg",
         type=int,
         default=None,
-        help="JPEG quality for the tampered image (generated datasets)",
+        help="JPEG quality for the tampered image (generated datasets; lookalikes: both)",
     )
     p.add_argument(
         "--curve",
@@ -268,6 +287,8 @@ def main(argv=None):
     )
     p.add_argument("--json", default=None, help="write all numbers to this file")
     args = p.parse_args(argv)
+    if args.dataset == "lookalikes" and args.task == "copymove":
+        p.error("lookalikes has no copy-move variant")
     try:
         config = _engine_config(args)
     except ValueError as e:  # ConfigurationError, e.g. a query scale above 1
@@ -288,14 +309,20 @@ def main(argv=None):
         )
 
     task = "copymove" if all(x.donor is None for x in samples) else "splice"
+    grade = "none" if args.dataset == "lookalikes" else args.grade
     print(
         f"\nSpliceTrail benchmark | {args.dataset} {task} | {len(positives)} pos + {len(negatives)} neg | "
-        f"grade={args.grade} jpeg={args.jpeg} thorough={args.thorough} "
+        f"grade={grade} jpeg={args.jpeg} thorough={args.thorough} "
         f"query_scales={config.query_scales}\n"
     )
     print(_format_table(results))
 
     report = {"dataset": args.dataset, "args": vars(args), "results": results}
+    if args.dataset == "lookalikes":
+        families = calibration.family_table(samples, records)
+        print("\nPer family, regions with NFA < 10^-3:\n")
+        print(calibration.format_family_table(families))
+        report["families"] = families
     if args.calibrate:
         rows = calibration.calibration_table(records)
         print("\nNFA calibration (false regions per pair should stay <= epsilon):\n")
