@@ -234,8 +234,10 @@ class ANNIndex:
 
     @property
     def size(self) -> int:
-        with self._lock:
-            return int(self._index.ntotal)
+        # Without the lock: a search holds it to the end, and the API's health
+        # checks read this. The list is copied in one step, so an add or remove
+        # in another thread can't break the sum.
+        return sum(count for _, count in list(self._ranges.values()))
 
     # ------------------------------------------------------------------
 

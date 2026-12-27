@@ -463,6 +463,18 @@ class IndexStore:
             )
         return engine
 
+    def reload(self, config: Config) -> Optional[ForensicsEngine]:
+        """
+        The engine as last saved, or None if nothing was ever saved.
+
+        Raises:
+            FileNotFoundError: if there was a saved index and it's gone, as when
+                the volume was unmounted; ``load`` would call that an empty one
+        """
+        if self._seen is not None and self._current() is None:
+            raise FileNotFoundError(f"{self._pointer} is gone")
+        return self.load(config)
+
     def new_image_path(self) -> str:
         return os.path.join(self.images, f"target-{uuid.uuid4().hex}.png")
 
@@ -495,7 +507,13 @@ class IndexStore:
         except BaseException:
             shutil.rmtree(directory, ignore_errors=True)
             raise
-        self._prune(name, engine)
+        # The new index is in use from here on, so nothing may fail the save.
+        try:
+            self._prune(name, engine)
+        except OSError as e:
+            logger.warning(
+                "saved the index, but can't clean up old files in %s: %s", self.root, e
+            )
 
     def _prune(self, keep: str, engine: ForensicsEngine) -> None:
         for entry in os.listdir(self.root):
@@ -682,36 +700,99 @@ def create_app(
                     "single worker per index directory and restart the server",
                 ) from None
 
-    def index_and_save(image_array, image_id, jpeg_sigma):
-        claim_writes()
-        path = None
-        if store is not None:
-            path = store.new_image_path()
-            Image.fromarray(image_array).save(path, format="PNG", compress_level=1)
+    # Set while memory lacks targets that are still saved, because a write failed
+    # and the saved index couldn't be read back.
+    reload_due = False
+
+    def reload_saved():
+        nonlocal engine, reload_due
+        reload_due = True
+        saved = store.reload(config)
+        engine = ForensicsEngine(config) if saved is None else saved
+        reload_due = False
+
+    def restore_lost(before):
+        """After a failed write: bring back the targets in ``before`` it removed."""
+        if store is None or all(map(engine.has_target, before)):
+            return  # reading the whole index back is slow
         try:
+            reload_saved()
+        except Exception:
+            # Not raised: the caller reports the error that led here.
+            logger.exception(
+                "can't reload the saved index after a failed write; matching goes on "
+                "without the targets it removed, and writes are refused until it loads"
+            )
+
+    def prepare_write():
+        claim_writes()
+        if reload_due:
+            # Saving now would drop the missing targets, and their images, for good.
+            try:
+                reload_saved()
+            except Exception:
+                logger.exception("still can't reload the saved index")
+                raise HTTPException(
+                    status_code=503,
+                    detail="The saved index can't be read back after a failed write; "
+                    "nothing was changed. The server log has the details",
+                ) from None
+
+    def index_and_save(image_array, image_id, jpeg_sigma):
+        prepare_write()
+        before = engine.target_ids
+        path = None if store is None else store.new_image_path()
+        try:
+            if path is not None:
+                Image.fromarray(image_array).save(path, format="PNG", compress_level=1)
             count = engine.index_target(
                 image_array, image_id, image_path=path, jpeg_sigma=jpeg_sigma
             )
+            if store is not None:
+                try:
+                    store.save(engine)
+                except BaseException:
+                    # Keep memory in step with disk so a retry with this id works.
+                    engine.remove_target(image_id)
+                    raise
         except BaseException:
-            if path is not None and os.path.exists(path):
-                os.remove(path)
+            if path is not None:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass  # never written, or the disk is in trouble
+            restore_lost(before)
             raise
-        if store is not None:
-            try:
-                store.save(engine)
-            except BaseException:
-                # Keep memory in step with disk so a retry with this id works.
-                engine.remove_target(image_id)
-                raise
         # Read under the lock, before another request can index.
         return count, list(engine.last_evicted)
 
     def remove_and_save(image_id):
-        claim_writes()
-        removed = engine.remove_target(image_id)
-        if removed and store is not None:
-            store.save(engine)
+        prepare_write()
+        before = engine.target_ids
+        try:
+            removed = engine.remove_target(image_id)
+            if removed and store is not None:
+                store.save(engine)
+        except BaseException:
+            restore_lost(before)
+            raise
         return removed
+
+    def match_targets(image_array, target_ids, **kwargs):
+        # All under the lock: a write that fails while this waits can replace the
+        # engine, and until then has targets missing that are about to be back.
+        unknown = [t for t in target_ids or [] if not engine.has_target(t)]
+        if unknown:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Unknown target_ids: {', '.join(unknown)}",
+            )
+        unavailable = [
+            t
+            for t in (target_ids or engine.target_ids)
+            if not engine.target_image_available(t)
+        ]
+        return unavailable, engine.match(image_array, target_ids=target_ids, **kwargs)
 
     @app.get("/")
     async def root():
@@ -912,24 +993,12 @@ def create_app(
                 target_id_list = [
                     t.strip() for t in target_ids.split(",") if t.strip()
                 ] or None
-            if target_id_list:
-                unknown = [t for t in target_id_list if not engine.has_target(t)]
-                if unknown:
-                    raise HTTPException(
-                        status_code=404,
-                        detail=f"Unknown target_ids: {', '.join(unknown)}",
-                    )
-            unavailable = [
-                t
-                for t in (target_id_list or engine.target_ids)
-                if not engine.target_image_available(t)
-            ]
 
-            result = await run_locked(
-                engine.match,
+            unavailable, result = await run_locked(
+                match_targets,
                 image_array,
+                target_id_list,
                 jpeg_sigma=jpeg_sigma,
-                target_ids=target_id_list,
                 return_heatmap=return_heatmap,
             )
 

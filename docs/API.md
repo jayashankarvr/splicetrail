@@ -131,6 +131,9 @@ server process at a time: a second one refuses to start, and of several workers
 forked from one server only the first to write may. The others, and one that
 replaces it, answer writes with 503 until the server is restarted, and don't see
 its new targets, so run a single worker without preloading.
+An index or delete that can't be saved (a full disk, say) answers 500 and is
+undone, evictions included. If the saved index can't be read back for that,
+matching goes on without the affected targets, and writes answer 503 until it can.
 Files in it that the server didn't create are left alone. A save rewrites the
 whole index, so it gets slower as the index grows;
 files aren't fsynced, so a power cut (unlike a process crash) can lose the

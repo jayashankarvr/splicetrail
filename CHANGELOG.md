@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Float TIFFs slightly outside 0..1 or 0..255, as resampling leaves them, were refused, and one just above 1 was read as almost black. Up to 5% outside is clipped, and 0..65535 is accepted. A maximum between 1.05 and 8 is refused with a message instead of being read as black.
 - Workers forked from one server, as with gunicorn's `--preload`, deleted each other's targets in `SPLICETRAIL_INDEX_DIR`. Only the first to write may; the others, and a worker that replaces it, answer 503 until the server is restarted.
 - The warning for a target that this version reads differently than the one that indexed it said the image had changed on disk.
+- `/health`, `/health/ready` and with them every other request stood still while a search was running, long enough for a container to be restarted. They answer at once now.
+- With `SPLICETRAIL_INDEX_DIR`, a delete that couldn't be saved, or an `/index` that failed after evicting targets to make room, left those targets out of memory though they were still saved, and the next save lost them for good. They're put back. If the saved index can't be read at that moment, matching goes on without them and writes answer 503 until it can.
+- An `/index` that couldn't be saved left its image file in `SPLICETRAIL_INDEX_DIR/images`, so retries filled a full disk further.
+- A save that worked was answered with 500 when cleaning up the older files failed. It's a warning in the log now.
+- A `/match` waiting for a delete to finish checked its `target_ids` too early. It checks them when its turn comes, so an unknown id is also answered only then.
 
 ### Changed
 - Copy-move search is faster on images with much repetition, and a search that finds many versions of one image needs fewer rounds.
