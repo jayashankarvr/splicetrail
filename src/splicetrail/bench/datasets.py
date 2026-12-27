@@ -14,6 +14,8 @@ Sources:
                  images a splice was made from are named in the file name;
                  which one is the donor is worked out from pixels, not by
                  SpliceTrail (see ``_split_donor_host``).
+* ``lookalikes`` - unrelated pairs of text, blurred, smooth and patterned
+                 images, plus true copies of the same content.
 * ``manifest`` - any dataset described by a CSV of donor,tampered,mask,label.
 """
 
@@ -28,6 +30,7 @@ import numpy as np
 from PIL import Image
 
 from splicetrail.images import load_image
+from splicetrail.bench.lookalikes import lookalikes
 from splicetrail.bench.synthetic import (
     SpliceSample,
     _apply_color_transform,
@@ -744,6 +747,7 @@ def comofod(
 SOURCES: Dict[str, Callable[..., List[SpliceSample]]] = {
     "synthetic": synthetic,
     "photos": photos,
+    "lookalikes": lookalikes,
     "casia2": casia2,
     "coverage": coverage,
     "comofod": comofod,

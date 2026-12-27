@@ -16,12 +16,13 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, cast
+from typing import Dict, List, Optional, Sequence, Union, cast
 
 import numpy as np
 
 from splicetrail.aggregation.localize import localize_region
 from splicetrail.bench.metrics import aggregate, detection_auc, localization_scores
+from splicetrail.verification.coherence import is_candidate_nfa
 
 EPSILONS = (1e-4, 1e-3, 1e-2, 1e-1, 1.0, 10.0)
 # A region counts as hitting the splice when at least half its footprint is inside the mask.
@@ -32,6 +33,11 @@ HIT_OVERLAP = 0.5
 class RegionRecord:
     log10_nfa: float
     on_splice: bool  # footprint mostly inside the ground-truth mask
+
+    @property
+    def strong(self) -> bool:
+        """Reported as a match, not only as a candidate."""
+        return not is_candidate_nfa(self.log10_nfa)
 
 
 @dataclass
@@ -138,7 +144,11 @@ def _jpeg_sigmas(sample):
         )
         return source, donor
     quality = params.get("jpeg_quality")
-    return (quantization_sigma_for_quality(quality) if quality else 0.0), 0.0
+    donor_quality = params.get("donor_jpeg_quality")
+    return (
+        quantization_sigma_for_quality(quality) if quality else 0.0,
+        quantization_sigma_for_quality(donor_quality) if donor_quality else 0.0,
+    )
 
 
 def _target_footprint(region, shape) -> np.ndarray:
@@ -185,6 +195,50 @@ def calibration_table(
             }
         )
     return rows
+
+
+def family_table(
+    samples: Sequence, records: Sequence[SampleRecord]
+) -> List[Dict[str, Union[str, int, float]]]:
+    """One row per ``params["family"]``: strong alarms on unrelated pairs, copies found."""
+    families: Dict[str, List[SampleRecord]] = {}
+    for sample, record in zip(samples, records):
+        families.setdefault(sample.params["family"], []).append(record)
+    rows: List[Dict[str, Union[str, int, float]]] = []
+    for family, members in families.items():
+        unrelated = [r for r in members if r.label == 0]
+        copies = [r for r in members if r.label == 1]
+        rows.append(
+            {
+                "family": family,
+                "unrelated": len(unrelated),
+                "alarms": sum(any(g.strong for g in r.regions) for r in unrelated),
+                "worst_log10_nfa": min(
+                    (g.log10_nfa for r in unrelated for g in r.regions),
+                    default=float("nan"),
+                ),
+                "copies": len(copies),
+                "found": sum(
+                    any(g.strong and g.on_splice for g in r.regions) for r in copies
+                ),
+            }
+        )
+    return rows
+
+
+def format_family_table(rows: Sequence[Dict[str, Union[str, int, float]]]) -> str:
+    lines = [
+        "  family         unrelated pairs w/ alarm   worst log10 NFA   copies found",
+        "  " + "-" * 71,
+    ]
+    for row in rows:
+        alarms = f"{row['alarms']} of {row['unrelated']}"
+        found = f"{row['found']} of {row['copies']}" if row["copies"] else "-"
+        lines.append(
+            f"  {row['family']:<13}  {alarms:>24}   "
+            f"{row['worst_log10_nfa']:>15.1f}   {found:>12}"
+        )
+    return "\n".join(lines)
 
 
 def summary(records: Sequence[SampleRecord]) -> Dict[str, float]:
